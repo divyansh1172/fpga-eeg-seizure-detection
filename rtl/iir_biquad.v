@@ -55,7 +55,7 @@ module iir_biquad #(
     // =========================================================================
     reg signed [DATA_WIDTH-1:0]  s0_mem_x1 [0:NUM_CHANNELS-1];
     reg signed [DATA_WIDTH-1:0]  s0_mem_x2 [0:NUM_CHANNELS-1];
-    reg signed [STATE_WIDTH-1:0] s0_mem_y1 [0:NUM_CHANNELS-1]; // Q20 state with 34-bit range
+    reg signed [STATE_WIDTH-1:0] s0_mem_y1 [0:NUM_CHANNELS-1]; // Q20 state with 38-bit range
     reg signed [STATE_WIDTH-1:0] s0_mem_y2 [0:NUM_CHANNELS-1];
 
     reg signed [DATA_WIDTH-1:0]  s1_mem_x1 [0:NUM_CHANNELS-1];

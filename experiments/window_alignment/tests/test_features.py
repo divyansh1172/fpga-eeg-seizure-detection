@@ -105,5 +105,12 @@ class TestFeatures(unittest.TestCase):
         self.assertAlmostEqual(float(feats_stream[1, 4]), float(np.mean(np.square(w1["D5"]))), places=3)
         self.assertAlmostEqual(float(feats_stream[1, 6]), float(np.mean(np.square(w1["A5"]))), places=3)
 
+    def test_causal_stream_rejects_overlap_even_on_short_signal(self):
+        """Invalid hop_samples must raise ValueError even when num_samples < window_samples."""
+        from feature_pipeline import compute_dwt_5levels_causal_stream
+        short_sig = np.zeros((22, 100), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            compute_dwt_5levels_causal_stream(short_sig, window_samples=256, hop_samples=128)
+
 if __name__ == "__main__":
     unittest.main()

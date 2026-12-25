@@ -171,7 +171,8 @@ def stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_m
     finally:
         if ser and ser.is_open:
             # Drain and wait up to 1.5s for FPGA pipeline to finish last window classification
-            t_drain = time.time() + 1.5
+            drain_start = time.time()
+            t_drain = drain_start + 1.5
             while time.time() < t_drain:
                 if ser.in_waiting:
                     rx = ser.read(ser.in_waiting)
@@ -179,7 +180,7 @@ def stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_m
                         if b == ALARM_BYTE:
                             if not alarm_triggered:
                                 alarm_triggered = True
-                                alarm_timestamp = duration_sec
+                                alarm_timestamp = duration_sec + (time.time() - drain_start)
                                 latency = alarm_timestamp - onset_sec
                                 print(f"\n******************************************************************************")
                                 print(f" >>> [SEIZURE ALARM ASSERTED BY FPGA HARDWARE!]")

@@ -30,9 +30,7 @@ EXCLUDE_EXACT_FILES = {
     "report/mtr-15.tex.bak_audit3",
     "report/midterm.tex",
     "report/preliminary_main.tex",
-    "report/mtr-15.out",
-    "scripts/apply_audit3_clean.py",
-    "scripts/apply_audit4_clean.py"
+    "report/mtr-15.out"
 }
 
 def should_include(rel_path: str) -> bool:

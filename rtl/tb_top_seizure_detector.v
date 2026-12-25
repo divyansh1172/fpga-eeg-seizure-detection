@@ -202,11 +202,11 @@ module tb_top_seizure_detector;
             failed_tests = failed_tests + 1;
         end
 
-        // Verify RGB0 is Solid Green (streaming_ok) and NOT flashing red
-        if (rgb0_g == 1'b1 && rgb0_r == 1'b0) begin
-            $display("[PASS] Status LED RGB0 is Solid Green (Streaming Active & Normal).");
+        // Verify RGB0 is Solid Green (streaming_ok), not flashing red, and no DWT overflow
+        if (rgb0_g == 1'b1 && rgb0_r == 1'b0 && led[12] === 1'b0) begin
+            $display("[PASS] Status LED RGB0 is Solid Green (Streaming Active & Normal, no DWT overflow).");
         end else begin
-            $display("[FAIL] Status LED RGB0 state unexpected: g=%b, r=%b", rgb0_g, rgb0_r);
+            $display("[FAIL] Status LED state unexpected: g=%b, r=%b, ovf=%b", rgb0_g, rgb0_r, led[12]);
             failed_tests = failed_tests + 1;
         end
 

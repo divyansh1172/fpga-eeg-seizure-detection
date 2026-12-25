@@ -139,7 +139,8 @@ def run_fixedpoint_loro_evaluation() -> int:
                 raise RuntimeError("Fixed-point decisions must be computed independently from float predictions.")
 
             n = min(len(preds_f), len(preds_q))
-            dec_agree.append(float(np.mean(preds_f[:n] == preds_q[:n])))
+            if n > 0:
+                dec_agree.append(float(np.mean(preds_f[:n] == preds_q[:n])))
             alarms_q = apply_k_consecutive_alarm(preds_q, test_rec["window_starts_sec"][:len(preds_q)], k=k_pers, window_sec=w_sec)
             fixed_events.append(score_record_events(alarms_q, test_rec["seizure_intervals"], test_rec["duration_sec"], tol, refrac))
 
@@ -192,7 +193,8 @@ def run_fixedpoint_loro_evaluation() -> int:
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"[OK] Saved real fixed-point LORO comparison to {out_csv} (window decision agreement: {np.mean(dec_agree)*100:.2f}%)")
+    agree_str = f"{np.mean(dec_agree)*100:.2f}%" if dec_agree else "N/A"
+    print(f"[OK] Saved real fixed-point LORO comparison to {out_csv} (window decision agreement: {agree_str})")
     return 0
 
 

@@ -33,7 +33,7 @@ module top_seizure_detector #(
     input  wire [15:0] sw,           // sw[1:0] configure alarm persistence k (1, 2, 3, 5)
     
     // Discrete LEDs
-    output reg  [15:0] led,          // led[15]: Alarm strobe, led[14:13]: consec count, led[4:0]: ch
+    output reg  [15:0] led,          // led[15]: Alarm strobe, led[14:13]: consec count, led[12]: DWT overflow, led[4:0]: ch
     
     // RGB Status LED 0
     output reg         rgb0_r,       // Red (Alarm indicator, Pin V6)
@@ -400,7 +400,8 @@ module top_seizure_detector #(
     // Discrete LEDs mapping
     always @(*) begin
         led[4:0]   = curr_ch;                      // led[4:0]: Active channel index
-        led[12:5]  = 8'd0;
+        led[11:5]  = 7'd0;
+        led[12]    = dwt_overflow_err;             // Sticky DWT overrun/collision indicator
         led[13]    = (consec_pos_count >= 3'd1);   // Consecutive window 1
         led[14]    = (consec_pos_count >= 3'd2);   // Consecutive window 2
         led[15]    = seizure_alarm_latched ? alarm_strobe : 1'b0; // Seizure Alarm strobe

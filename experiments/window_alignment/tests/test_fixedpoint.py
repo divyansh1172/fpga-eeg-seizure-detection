@@ -199,6 +199,16 @@ class TestFixedPoint(unittest.TestCase):
         f_sat.process_sample(32767)
         self.assertLessEqual(abs(int(f_sat.s0_y1)), 1 << 37)
 
+    def test_scale_factor_caps_on_large_bias(self):
+        """S_M must scale down when |b_eff / max_w| would otherwise clip b_fixed at int32."""
+        import fixedpoint_evaluation as fe
+        w_eff = np.full(176, 1e-6, dtype=np.float64)
+        b_eff = -1e7
+        _K, _w_hw, S_M, _w_fix, b_fix = fe.derive_scales_from_effective(self.config, w_eff, b_eff)
+        self.assertGreater(S_M, 0)
+        self.assertGreater(b_fix, -2147483648)
+        self.assertAlmostEqual(b_fix / S_M, b_eff, delta=1.0)
+
     def test_stale_npy_cache_ignored_when_pkl_newer(self):
         """load_svm_effective_params must reload .pkl when it is newer than cached .npy files."""
         import os, pickle, tempfile, time

@@ -376,12 +376,18 @@ module tb_feature_accumulator;
             failed_tests = failed_tests + 1;
         end
 
-        // Also test saturation on oversized multi-second LL accumulator (no wrap to 0)
+        // Also test saturation on oversized multi-second LL and Energy accumulators (no wrap)
         if (uut.normalize_feature(7'd0, 1'b1, 38'd0, 26'd33554432) !== 19'sd32767) begin
             $display("[FAIL] Oversized LL accumulator wrapped instead of saturating to 32767!");
             failed_tests = failed_tests + 1;
         end else begin
             $display("[PASS] Oversized LL accumulator saturates cleanly to 32767!");
+        end
+        if (uut.normalize_feature(7'd4, 1'b0, 38'd137438953472, 26'd0) !== 19'sd32767) begin
+            $display("[FAIL] Oversized Energy accumulator wrapped instead of saturating to 32767!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Oversized Energy accumulator saturates cleanly to 32767!");
         end
 
         // =====================================================================

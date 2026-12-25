@@ -417,6 +417,29 @@ module tb_dwt_db4;
         end
 
         // =====================================================================
+        // Test 5: Independent output-queue collision check (multi_lvl_collision)
+        // =====================================================================
+        $display("\n[TEST 5] Testing output-queue multi-level collision sets overflow_err...");
+        reset_state = 1'b1; @(posedge clk); reset_state = 1'b0;
+        repeat (30) @(posedge clk);
+        if (overflow_err !== 1'b0) begin
+            $display("[FAIL] overflow_err did not clear after reset_state!");
+            failed_tests = failed_tests + 1;
+        end
+        force uut.l5_out_valid = 1'b1;
+        force uut.l4_out_valid = 1'b1;
+        @(posedge clk);
+        release uut.l5_out_valid;
+        release uut.l4_out_valid;
+        @(posedge clk);
+        if (overflow_err === 1'b1) begin
+            $display("[PASS] overflow_err asserted on simultaneous L5+L4 queue collision!");
+        end else begin
+            $display("[FAIL] overflow_err stayed 0 on simultaneous L5+L4 queue collision!");
+            failed_tests = failed_tests + 1;
+        end
+
+        // =====================================================================
         // Final Summary
         // =====================================================================
         $display("\n================================================================================");

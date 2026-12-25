@@ -145,14 +145,14 @@ def compute_dwt_5levels_causal_stream(
     Returns: (num_windows, 176) float32 array.
     """
     num_channels, num_samples = signals.shape
+    # Only non-overlapping causal streaming maps directly to the single-pass RTL state
+    if hop_samples != window_samples:
+        raise ValueError(f"Causal streaming DWT requires hop_samples == window_samples (got {hop_samples} vs {window_samples})")
     if num_samples < window_samples:
         return np.empty((0, num_channels * len(retained_bands) * 2), dtype=np.float32)
 
     num_windows = (num_samples - window_samples) // hop_samples + 1
     out = np.zeros((num_windows, num_channels * len(retained_bands) * 2), dtype=np.float32)
-    # Only non-overlapping causal streaming maps directly to the single-pass RTL state
-    if hop_samples != window_samples:
-        raise ValueError(f"Causal streaming DWT requires hop_samples == window_samples (got {hop_samples} vs {window_samples})")
 
     for ch in range(num_channels):
         regs = [np.zeros(8, dtype=np.float64) for _ in range(5)]

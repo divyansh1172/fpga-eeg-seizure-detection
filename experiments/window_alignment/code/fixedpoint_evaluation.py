@@ -101,6 +101,9 @@ def derive_scales_from_effective(
     w_hw = w_eff * K_arr
     max_w = float(np.max(np.abs(w_hw)))
     S_M = int(np.floor(32767.0 / (max_w * 1.05))) if max_w > 0 else 1
+    if b_eff != 0.0:
+        S_M = min(S_M, int(np.floor(2147483647.0 / (abs(b_eff) * 1.05))))
+    S_M = max(1, S_M)
 
     w_fixed = np.clip(np.round(w_hw * S_M), -32768, 32767).astype(np.int16)
     b_fixed = int(np.clip(np.round(b_eff * S_M), -2147483648, 2147483647))
