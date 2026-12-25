@@ -239,12 +239,15 @@ module top_seizure_detector #(
     wire signed [DATA_WIDTH-1:0]  dwt_approx;
     wire signed [DATA_WIDTH-1:0]  dwt_detail;
 
+    wire                          dwt_overflow_err;
+
     dwt_db4 #(
         .DATA_WIDTH(DATA_WIDTH),
         .NUM_CHANNELS(NUM_CHANNELS)
     ) u_dwt_db4 (
         .clk(clk),
         .rst_n(rst_n),
+        .reset_state(post_rst_clear),
         .sample_valid(iir_out_valid),
         .ch_in(iir_ch_out),
         .sample_in(iir_sample_out),
@@ -256,6 +259,7 @@ module top_seizure_detector #(
         .valid_d4(dwt_valid_d4),
         .valid_d5(dwt_valid_d5),
         .valid_a5(dwt_valid_a5),
+        .overflow_err(dwt_overflow_err),
         .approx_out(dwt_approx),
         .detail_out(dwt_detail)
     );
@@ -344,7 +348,7 @@ module top_seizure_detector #(
     wire [2:0]  consec_pos_count;
     wire        refractory_active;
     wire [5:0]  refractory_sec_timer;
-    wire [15:0] latched_latency;
+    wire [15:0] alarm_timestamp;
     wire        tx_trigger;
 
     alarm_logic u_alarm_logic (
@@ -362,7 +366,7 @@ module top_seizure_detector #(
         .consec_count(consec_pos_count),
         .refractory_active(refractory_active),
         .refractory_timer(refractory_sec_timer),
-        .latched_latency(latched_latency),
+        .alarm_timestamp(alarm_timestamp),
         .tx_trigger(tx_trigger)
     );
 
@@ -435,9 +439,8 @@ module top_seizure_detector #(
         .clk(clk),
         .rst_n(rst_n),
         .playback_time(playback_seconds),
-        .latency(latched_latency),
+        .alarm_timestamp(alarm_timestamp),
         .alarm_active(seizure_alarm_latched),
-        .alarm_count(alarm_counter),
         .anode(anode),
         .seg(seg),
         .dp(dp),

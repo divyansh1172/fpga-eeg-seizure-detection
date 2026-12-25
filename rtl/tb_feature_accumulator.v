@@ -32,6 +32,7 @@ module tb_feature_accumulator;
     reg [1:0]                    subband_id;
     reg signed [DATA_WIDTH-1:0]  coeff_in;
     reg                          window_sync;
+    reg                          reset_state_sig;
 
     wire                         feat_stream_start;
     wire                         feat_stream_valid;
@@ -49,7 +50,7 @@ module tb_feature_accumulator;
     ) uut (
         .clk(clk),
         .rst_n(rst_n),
-        .reset_state(1'b0),
+        .reset_state(reset_state_sig),
         .coeff_valid(coeff_valid),
         .channel_id(channel_id),
         .subband_id(subband_id),
@@ -111,6 +112,24 @@ module tb_feature_accumulator;
                 end
             end
             stream_received_count = stream_received_count + 1;
+        end
+    end
+
+    // Bounds monitor: ensure neither bank write nor stream read ever accesses index >= 88
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if ((uut.we_b0_e || uut.we_b0_ll || uut.we_b0_pc || uut.we_b0_hp) && (uut.waddr_b0 >= 7'd88)) begin
+                $display("OOB WRITE Bank 0 at feat_index=%0d: waddr_b0=%0d!", feat_index, uut.waddr_b0);
+                failed_tests = failed_tests + 1;
+            end
+            if ((uut.we_b1_e || uut.we_b1_ll || uut.we_b1_pc || uut.we_b1_hp) && (uut.waddr_b1 >= 7'd88)) begin
+                $display("OOB WRITE Bank 1 at feat_index=%0d: waddr_b1=%0d!", feat_index, uut.waddr_b1);
+                failed_tests = failed_tests + 1;
+            end
+            if ((uut.stream_state == 2'b01 || uut.stream_state == 2'b10) && (uut.stream_read_addr >= 7'd88)) begin
+                $display("OOB READ stream_read_addr=%0d at feat_index=%0d!", uut.stream_read_addr, feat_index);
+                failed_tests = failed_tests + 1;
+            end
         end
     end
 
@@ -180,6 +199,7 @@ module tb_feature_accumulator;
         subband_id            = 0;
         coeff_in              = 0;
         window_sync           = 0;
+        reset_state_sig       = 0;
         check_golden_features = 0;
 
         $display("================================================================================");
@@ -289,6 +309,39 @@ module tb_feature_accumulator;
         @(posedge clk);
 
         $display("[PASS] Boundary race handled cleanly with double-buffering: zero hang, zero collision!");
+
+        // =====================================================================
+        // Test 3: Synchronous reset_state clears dirty banks completely
+        // =====================================================================
+        $display("\n[TEST 3] Testing reset_state clears dirty banks...");
+        @(posedge clk);
+        coeff_valid <= 1'b1; channel_id <= 5'd0; subband_id <= 2'd0; coeff_in <= 16'sd12345;
+        @(posedge clk);
+        coeff_valid <= 1'b0;
+        repeat (5) @(posedge clk);
+        @(posedge clk);
+        reset_state_sig <= 1'b1;
+        @(posedge clk);
+        reset_state_sig <= 1'b0;
+        repeat (95) @(posedge clk);
+
+        stream_received_count = 0;
+        @(posedge clk); window_sync <= 1'b1;
+        @(posedge clk); window_sync <= 1'b0;
+        begin : check_cleared
+            integer nonzero_cleared;
+            nonzero_cleared = 0;
+            while (!feat_ready) begin
+                @(posedge clk);
+                if (feat_stream_valid && feat_data !== 19'sd0) begin
+                    $display("ERROR: reset_state did not clear feat[%0d]=%0d!", feat_index, feat_data);
+                    nonzero_cleared = nonzero_cleared + 1;
+                    failed_tests = failed_tests + 1;
+                end
+            end
+            if (nonzero_cleared == 0)
+                $display("[PASS] reset_state cleared all 176 features to 0!");
+        end
 
         // =====================================================================
         // Summary

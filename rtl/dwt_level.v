@@ -2,9 +2,9 @@
  * Course: EE2000 Signal Processing, Fall 2026, IIT Hyderabad
  * Module: dwt_level
  * Purpose: Single-level Daubechies-4 (db4) analysis filter bank and dyadic decimator.
- *          Optimized 8-cycle serial MAC architecture for FPGA synthesis.
- *          Uses exactly 2 DSP48E1 slices per level instead of 16 parallel multipliers,
- *          eliminating massive 9-input adder trees and reducing LUT count by >15,000 LUTs.
+ *          8-cycle serial MAC using 2 DSP48E1 slices per level.
+ *          Per-channel history is stored in synchronous-only 1D arrays so synthesis
+ *          infers distributed RAM instead of 12,320 discrete async-reset flip-flops.
  */
 
 `timescale 1ns / 1ps
@@ -15,14 +15,16 @@ module dwt_level #(
 )(
     input  wire                          clk,
     input  wire                          rst_n,
+    input  wire                          reset_state,
     input  wire                          in_valid,
     input  wire [4:0]                    ch_in,
     input  wire signed [DATA_WIDTH-1:0]  data_in,
-    
+
     output reg                           out_valid,
     output reg  [4:0]                    ch_out,
     output reg  signed [DATA_WIDTH-1:0]  approx_out,
-    output reg  signed [DATA_WIDTH-1:0]  detail_out
+    output reg  signed [DATA_WIDTH-1:0]  detail_out,
+    output reg                           drop_err
 );
 
     // Exact standard 8-tap db4 decomposition filter coefficients in Q15 format
@@ -54,11 +56,34 @@ module dwt_level #(
         endcase
     endfunction
 
-    // Per-channel sample history: 7 previous samples
-    reg signed [DATA_WIDTH-1:0] hist [0:NUM_CHANNELS-1][0:6];
+    // Per-channel sample history as 7 synchronous-only 1D RAM arrays (distributed LUTRAM)
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_0 [0:NUM_CHANNELS-1];
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_1 [0:NUM_CHANNELS-1];
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_2 [0:NUM_CHANNELS-1];
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_3 [0:NUM_CHANNELS-1];
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_4 [0:NUM_CHANNELS-1];
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_5 [0:NUM_CHANNELS-1];
+    (* ram_style = "distributed" *) reg signed [DATA_WIDTH-1:0] hist_6 [0:NUM_CHANNELS-1];
+
+    integer c;
+    initial begin
+        for (c = 0; c < NUM_CHANNELS; c = c + 1) begin
+            hist_0[c] = {DATA_WIDTH{1'b0}};
+            hist_1[c] = {DATA_WIDTH{1'b0}};
+            hist_2[c] = {DATA_WIDTH{1'b0}};
+            hist_3[c] = {DATA_WIDTH{1'b0}};
+            hist_4[c] = {DATA_WIDTH{1'b0}};
+            hist_5[c] = {DATA_WIDTH{1'b0}};
+            hist_6[c] = {DATA_WIDTH{1'b0}};
+        end
+    end
 
     // Per-channel decimation phase (1 bit per channel)
     reg [NUM_CHANNELS-1:0] phase_ram;
+
+    // Sequential clear sweep control
+    reg [4:0] clear_idx;
+    reg       clearing;
 
     // FSM States
     localparam S_IDLE = 2'd0;
@@ -76,7 +101,6 @@ module dwt_level #(
     reg signed [35:0] acc_h;
     reg signed [35:0] acc_g;
 
-    // Current multiplier inputs
     wire signed [15:0] cur_x = tap_buf[tap_idx];
     wire signed [15:0] cur_h = get_h(tap_idx);
     wire signed [15:0] cur_g = get_g(tap_idx);
@@ -84,7 +108,6 @@ module dwt_level #(
     wire signed [31:0] prod_h = cur_x * cur_h;
     wire signed [31:0] prod_g = cur_x * cur_g;
 
-    // Saturation helper function
     function signed [15:0] sat16;
         input signed [20:0] val;
         begin
@@ -100,23 +123,34 @@ module dwt_level #(
     wire signed [20:0] round_h = (acc_h + 36'sd16384) >>> 15;
     wire signed [20:0] round_g = (acc_g + 36'sd16384) >>> 15;
 
-    integer c, t;
-    initial begin
-        for (c = 0; c < NUM_CHANNELS; c = c + 1) begin
-            for (t = 0; t < 7; t = t + 1) begin
-                hist[c][t] = {DATA_WIDTH{1'b0}};
-            end
+    wire accept_sample = (state == S_IDLE) && in_valid && (ch_in < NUM_CHANNELS) && !clearing && !reset_state;
+
+    // Synchronous-only RAM updates (no async reset so Vivado infers distributed RAM)
+    always @(posedge clk) begin
+        if (clearing) begin
+            hist_0[clear_idx] <= {DATA_WIDTH{1'b0}};
+            hist_1[clear_idx] <= {DATA_WIDTH{1'b0}};
+            hist_2[clear_idx] <= {DATA_WIDTH{1'b0}};
+            hist_3[clear_idx] <= {DATA_WIDTH{1'b0}};
+            hist_4[clear_idx] <= {DATA_WIDTH{1'b0}};
+            hist_5[clear_idx] <= {DATA_WIDTH{1'b0}};
+            hist_6[clear_idx] <= {DATA_WIDTH{1'b0}};
+        end else if (accept_sample) begin
+            hist_6[ch_in] <= hist_5[ch_in];
+            hist_5[ch_in] <= hist_4[ch_in];
+            hist_4[ch_in] <= hist_3[ch_in];
+            hist_3[ch_in] <= hist_2[ch_in];
+            hist_2[ch_in] <= hist_1[ch_in];
+            hist_1[ch_in] <= hist_0[ch_in];
+            hist_0[ch_in] <= data_in;
         end
     end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (c = 0; c < NUM_CHANNELS; c = c + 1) begin
-                for (t = 0; t < 7; t = t + 1) begin
-                    hist[c][t] <= {DATA_WIDTH{1'b0}};
-                end
-            end
             phase_ram   <= {NUM_CHANNELS{1'b0}};
+            clear_idx   <= 5'd0;
+            clearing    <= 1'b0;
             state       <= S_IDLE;
             tap_idx     <= 3'd0;
             active_ch   <= 5'd0;
@@ -126,69 +160,76 @@ module dwt_level #(
             ch_out      <= 5'd0;
             approx_out  <= {DATA_WIDTH{1'b0}};
             detail_out  <= {DATA_WIDTH{1'b0}};
+            drop_err    <= 1'b0;
         end else begin
             out_valid <= 1'b0;
 
-            case (state)
-                S_IDLE: begin
-                    if (in_valid && (ch_in < NUM_CHANNELS)) begin
-                        // Toggle decimation phase for this channel
-                        phase_ram[ch_in] <= ~phase_ram[ch_in];
-
-                        // Latch current 8 taps (x0 = new sample, x1..x7 = history)
-                        tap_buf[0] <= data_in;
-                        tap_buf[1] <= hist[ch_in][0];
-                        tap_buf[2] <= hist[ch_in][1];
-                        tap_buf[3] <= hist[ch_in][2];
-                        tap_buf[4] <= hist[ch_in][3];
-                        tap_buf[5] <= hist[ch_in][4];
-                        tap_buf[6] <= hist[ch_in][5];
-                        tap_buf[7] <= hist[ch_in][6];
-
-                        // Update history for this channel
-                        hist[ch_in][6] <= hist[ch_in][5];
-                        hist[ch_in][5] <= hist[ch_in][4];
-                        hist[ch_in][4] <= hist[ch_in][3];
-                        hist[ch_in][3] <= hist[ch_in][2];
-                        hist[ch_in][2] <= hist[ch_in][1];
-                        hist[ch_in][1] <= hist[ch_in][0];
-                        hist[ch_in][0] <= data_in;
-
-                        // Only compute if phase was 1 (compute phase)
-                        if (phase_ram[ch_in] == 1'b1) begin
-                            active_ch <= ch_in;
-                            tap_idx   <= 3'd0;
-                            state     <= S_CALC;
-                        end
-                    end
+            if (reset_state) begin
+                clearing  <= 1'b1;
+                clear_idx <= 5'd0;
+                phase_ram <= {NUM_CHANNELS{1'b0}};
+                state     <= S_IDLE;
+                drop_err  <= 1'b0;
+            end else begin
+                if (in_valid && !accept_sample) begin
+                    drop_err <= 1'b1;
+                end
+                if (clearing) begin
+                    if (clear_idx == NUM_CHANNELS - 1)
+                        clearing <= 1'b0;
+                    else
+                        clear_idx <= clear_idx + 1'b1;
                 end
 
-                S_CALC: begin
-                    if (tap_idx == 3'd0) begin
-                        acc_h <= {{4{prod_h[31]}}, prod_h};
-                        acc_g <= {{4{prod_g[31]}}, prod_g};
-                        tap_idx <= 3'd1;
-                    end else begin
-                        acc_h <= acc_h + {{4{prod_h[31]}}, prod_h};
-                        acc_g <= acc_g + {{4{prod_g[31]}}, prod_g};
-                        if (tap_idx == 3'd7) begin
-                            state <= S_OUT;
+                case (state)
+                    S_IDLE: begin
+                        if (accept_sample) begin
+                            phase_ram[ch_in] <= ~phase_ram[ch_in];
+
+                            tap_buf[0] <= data_in;
+                            tap_buf[1] <= hist_0[ch_in];
+                            tap_buf[2] <= hist_1[ch_in];
+                            tap_buf[3] <= hist_2[ch_in];
+                            tap_buf[4] <= hist_3[ch_in];
+                            tap_buf[5] <= hist_4[ch_in];
+                            tap_buf[6] <= hist_5[ch_in];
+                            tap_buf[7] <= hist_6[ch_in];
+
+                            if (phase_ram[ch_in] == 1'b1) begin
+                                active_ch <= ch_in;
+                                tap_idx   <= 3'd0;
+                                state     <= S_CALC;
+                            end
+                        end
+                    end
+
+                    S_CALC: begin
+                        if (tap_idx == 3'd0) begin
+                            acc_h   <= {{4{prod_h[31]}}, prod_h};
+                            acc_g   <= {{4{prod_g[31]}}, prod_g};
+                            tap_idx <= 3'd1;
                         end else begin
-                            tap_idx <= tap_idx + 1'b1;
+                            acc_h <= acc_h + {{4{prod_h[31]}}, prod_h};
+                            acc_g <= acc_g + {{4{prod_g[31]}}, prod_g};
+                            if (tap_idx == 3'd7) begin
+                                state <= S_OUT;
+                            end else begin
+                                tap_idx <= tap_idx + 1'b1;
+                            end
                         end
                     end
-                end
 
-                S_OUT: begin
-                    out_valid  <= 1'b1;
-                    ch_out     <= active_ch;
-                    approx_out <= sat16(round_h);
-                    detail_out <= sat16(round_g);
-                    state      <= S_IDLE;
-                end
+                    S_OUT: begin
+                        out_valid  <= 1'b1;
+                        ch_out     <= active_ch;
+                        approx_out <= sat16(round_h);
+                        detail_out <= sat16(round_g);
+                        state      <= S_IDLE;
+                    end
 
-                default: state <= S_IDLE;
-            endcase
+                    default: state <= S_IDLE;
+                endcase
+            end
         end
     end
 

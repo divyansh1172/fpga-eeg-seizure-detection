@@ -40,7 +40,7 @@ module tb_uart_rx;
         .frame_err(frame_err)
     );
 
-    // Packet Framing FSM (matching top_seizure_detector.v)
+    // Packet Framing FSM copy (tb_top_seizure_detector exercises the real FSM in top_seizure_detector.v)
     reg [1:0] pkt_state;
     localparam PKT_SYNC = 2'd0;
     localparam PKT_CHAN = 2'd1;
@@ -208,20 +208,37 @@ module tb_uart_rx;
         end
 
         // -------------------------------------------------------------
-        // Test (d): Framing Error (corrupted stop bit = 0)
+        // Test (d): Framing Error (corrupted stop bit = 0) with bounded timeout
         // -------------------------------------------------------------
         $display("[TEST D] Injecting corrupted stop bit (stop_bit = 0)...");
-        fork
-            begin
-                send_byte(8'h5A, 1'b0); // Stop bit driven low
-                rxd = 1'b1;             // Return line to idle high
-            end
-            begin
-                @(posedge frame_err);
+        begin : test_d
+            reg frame_err_seen;
+            frame_err_seen = 1'b0;
+            fork
+                begin
+                    send_byte(8'h5A, 1'b0); // Stop bit driven low
+                    rxd = 1'b1;             // Return line to idle high
+                    #5000;
+                end
+                begin : wait_ferr
+                    integer t_cnt;
+                    for (t_cnt = 0; t_cnt < 10000; t_cnt = t_cnt + 1) begin
+                        @(posedge clk);
+                        if (frame_err) begin
+                            frame_err_seen = 1'b1;
+                            disable wait_ferr;
+                        end
+                    end
+                end
+            join
+            if (frame_err_seen) begin
                 $display("[PASS] Test (d): Detected framing error pulse on corrupted stop bit!");
                 pass_count = pass_count + 1;
+            end else begin
+                $display("[FAIL] Test (d): Timed out waiting for frame_err pulse!");
+                fail_count = fail_count + 1;
             end
-        join
+        end
         #10000; // Allow line to stabilize in IDLE
 
         // -------------------------------------------------------------

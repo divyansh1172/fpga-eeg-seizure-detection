@@ -13,15 +13,16 @@ module tb_seven_seg_controller;
     reg clk;
     reg rst_n;
     reg [15:0] playback_time;
-    reg [15:0] latency;
+    reg [15:0] alarm_timestamp;
     reg alarm_active;
-    reg [7:0] alarm_count;
 
     wire [7:0] anode;
     wire [6:0] seg;
     wire dp;
+    wire [6:0] seg1;
+    wire dp1;
 
-    // Use fast refresh rate for simulation (REFRESH_HZ = 100000)
+    // Fast refresh divider: 10 clocks per digit slot
     seven_seg_controller #(
         .CLK_FREQ_HZ(100000),
         .REFRESH_HZ(10000)
@@ -29,49 +30,110 @@ module tb_seven_seg_controller;
         .clk(clk),
         .rst_n(rst_n),
         .playback_time(playback_time),
-        .latency(latency),
+        .alarm_timestamp(alarm_timestamp),
         .alarm_active(alarm_active),
-        .alarm_count(alarm_count),
         .anode(anode),
         .seg(seg),
-        .dp(dp)
+        .dp(dp),
+        .seg1(seg1),
+        .dp1(dp1)
     );
 
     always #5 clk = ~clk;
 
-    integer i;
+    // Expected active-low 7-segment encodings {G,F,E,D,C,B,A}
+    localparam [6:0] CH_2 = 7'b0100100;
+    localparam [6:0] CH_6 = 7'b0000010;
+    localparam [6:0] CH_9 = 7'b0010000;
+    localparam [6:0] CH_I = 7'b1111001;
+    localparam [6:0] CH_d = 7'b0100001;
+    localparam [6:0] CH_L = 7'b1000111;
+    localparam [6:0] CH_E = 7'b0000110;
+
+    integer failed_tests = 0;
+    integer seen_mask = 0;
+    reg [6:0] cap_seg  [0:3];
+    reg [6:0] cap_seg1 [4:7];
+    integer step;
+
+    task scan_all_digits;
+        begin
+            seen_mask = 0;
+            for (step = 0; step < 90; step = step + 1) begin
+                @(posedge clk);
+                case (anode)
+                    8'b11111110: begin cap_seg[0]  = seg;  seen_mask[0] = 1'b1; end
+                    8'b11111101: begin cap_seg[1]  = seg;  seen_mask[1] = 1'b1; end
+                    8'b11111011: begin cap_seg[2]  = seg;  seen_mask[2] = 1'b1; end
+                    8'b11110111: begin cap_seg[3]  = seg;  seen_mask[3] = 1'b1; end
+                    8'b11101111: begin cap_seg1[4] = seg1; seen_mask[4] = 1'b1; end
+                    8'b11011111: begin cap_seg1[5] = seg1; seen_mask[5] = 1'b1; end
+                    8'b10111111: begin cap_seg1[6] = seg1; seen_mask[6] = 1'b1; end
+                    8'b01111111: begin cap_seg1[7] = seg1; seen_mask[7] = 1'b1; end
+                    default: begin
+                        $display("[FAIL] Invalid anode pattern: %b", anode);
+                        failed_tests = failed_tests + 1;
+                    end
+                endcase
+            end
+            if (seen_mask !== 8'hFF) begin
+                $display("[FAIL] Not all 8 anode slots scanned: mask=%b", seen_mask[7:0]);
+                failed_tests = failed_tests + 1;
+            end
+        end
+    endtask
 
     initial begin
         clk = 0;
         rst_n = 0;
         playback_time = 16'd2996;
-        latency = 16'd0;
+        alarm_timestamp = 16'd0;
         alarm_active = 0;
-        alarm_count = 8'd0;
 
-        #100;
-        rst_n = 1;
         #50;
+        rst_n = 1;
+        // Allow sequential double-dabble BCD conversion to settle
+        repeat (40) @(posedge clk);
 
         $display("=================================================");
-        $display("Starting 7-Segment Controller Simulation Testbench");
+        $display("Starting 7-Segment Controller Self-Checking Testbench");
         $display("=================================================");
 
-        // Scan through all digits during IDLE mode
-        #200;
-        $display("[INFO] Scanned IDLE digits: anode = %b, seg = %b", anode, seg);
+        // Test 1: IDLE mode shows "2996" on Display 1 and "IdLE" on Display 0
+        scan_all_digits();
+        if (cap_seg1[7] !== CH_2 || cap_seg1[6] !== CH_9 || cap_seg1[5] !== CH_9 || cap_seg1[4] !== CH_6) begin
+            $display("[FAIL] Display 1 playback_time 2996 mismatch!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Display 1 shows 2996 accurately.");
+        end
+        if (cap_seg[3] !== CH_I || cap_seg[2] !== CH_d || cap_seg[1] !== CH_L || cap_seg[0] !== CH_E) begin
+            $display("[FAIL] Display 0 IDLE text mismatch!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Display 0 shows IdLE accurately.");
+        end
 
-        // Switch to ALARM active mode
+        // Test 2: ALARM mode shows full 4-digit alarm_timestamp "2996" (no mod-100 truncation!)
         @(posedge clk);
-        alarm_active <= 1;
-        latency      <= 16'd8; // tau = 8.0 s
-        alarm_count  <= 8'd1;
+        alarm_active    <= 1'b1;
+        alarm_timestamp <= 16'd2996;
+        repeat (40) @(posedge clk);
 
-        #300;
-        $display("[INFO] Scanned ALARM digits: anode = %b, seg = %b", anode, seg);
+        scan_all_digits();
+        if (cap_seg[3] !== CH_2 || cap_seg[2] !== CH_9 || cap_seg[1] !== CH_9 || cap_seg[0] !== CH_6) begin
+            $display("[FAIL] Display 0 ALARM timestamp 2996 mismatch! got={%b,%b,%b,%b}",
+                     cap_seg[3], cap_seg[2], cap_seg[1], cap_seg[0]);
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Display 0 shows full 4-digit ALARM timestamp 2996 (no truncation)!");
+        end
 
-        #100;
-        $display("[SUCCESS] 7-Segment Controller testbench completed without errors!");
+        if (failed_tests == 0) begin
+            $display("ALL TESTS PASSED! 7-Segment controller verified.");
+        end else begin
+            $display("FAILED with %0d errors!", failed_tests);
+        end
         $display("=================================================");
         $finish;
     end

@@ -36,6 +36,9 @@ module tb_dwt_db4;
     wire                         valid_a5;
     wire signed [DATA_WIDTH-1:0] approx_out;
     wire signed [DATA_WIDTH-1:0] detail_out;
+    wire                         overflow_err;
+
+    reg reset_state;
 
     // Instantiate Unit Under Test (UUT)
     dwt_db4 #(
@@ -44,6 +47,7 @@ module tb_dwt_db4;
     ) uut (
         .clk(clk),
         .rst_n(rst_n),
+        .reset_state(reset_state),
         .sample_valid(sample_valid),
         .ch_in(ch_in),
         .sample_in(sample_in),
@@ -55,6 +59,7 @@ module tb_dwt_db4;
         .valid_d4(valid_d4),
         .valid_d5(valid_d5),
         .valid_a5(valid_a5),
+        .overflow_err(overflow_err),
         .approx_out(approx_out),
         .detail_out(detail_out)
     );
@@ -72,7 +77,11 @@ module tb_dwt_db4;
     // Control flags for checks
     reg check_golden_vectors;
     reg check_crosstalk_active;
+    reg check_sat_active;
     integer crosstalk_nonzero_count = 0;
+    integer sat_outputs_seen = 0;
+    integer sat_clamped_count = 0;
+    integer sat_oob_count = 0;
 
     // Counters and statistics
     integer count_d3 = 0;
@@ -196,6 +205,17 @@ module tb_dwt_db4;
                     failed_tests = failed_tests + 1;
                 end
             end
+
+            // 3. Saturation capture during Test 3
+            if (check_sat_active) begin
+                sat_outputs_seen = sat_outputs_seen + 1;
+                if (coeff_out === 16'sd32767 || coeff_out === -16'sd32768)
+                    sat_clamped_count = sat_clamped_count + 1;
+                if (coeff_out > 16'sd32767 || coeff_out < -16'sd32768 || (^coeff_out === 1'bx)) begin
+                    sat_oob_count = sat_oob_count + 1;
+                    failed_tests = failed_tests + 1;
+                end
+            end
         end
     end
 
@@ -203,11 +223,13 @@ module tb_dwt_db4;
     initial begin
         clk                    = 0;
         rst_n                  = 0;
+        reset_state            = 0;
         sample_valid           = 0;
         ch_in                  = 0;
         sample_in              = 0;
         check_golden_vectors   = 0;
         check_crosstalk_active = 0;
+        check_sat_active       = 0;
 
         for (ch_idx = 0; ch_idx < 22; ch_idx = ch_idx + 1) begin
             per_ch_d3[ch_idx] = 0;
@@ -296,11 +318,14 @@ module tb_dwt_db4;
         // Test 2: Crosstalk and Channel Isolation
         // =====================================================================
         $display("\n[TEST 2] Testing channel isolation & crosstalk...");
-        // Reset filter
+        // Reset filter & clear sync RAM state
         rst_n = 0;
         repeat (10) @(posedge clk);
         rst_n = 1;
-        repeat (10) @(posedge clk);
+        reset_state = 1;
+        @(posedge clk);
+        reset_state = 0;
+        repeat (30) @(posedge clk);
 
         check_crosstalk_active = 1;
         crosstalk_nonzero_count = 0;
@@ -331,26 +356,65 @@ module tb_dwt_db4;
         // Test 3: Saturation & Overflow Test (No Wrap-Around)
         // =====================================================================
         $display("\n[TEST 3] Testing saturation and overflow prevention...");
-        // Reset filter
+        // Reset filter & clear sync RAM state
         rst_n = 0;
         repeat (10) @(posedge clk);
         rst_n = 1;
-        repeat (10) @(posedge clk);
+        reset_state = 1;
+        @(posedge clk);
+        reset_state = 0;
+        repeat (30) @(posedge clk);
 
-        // Feed extreme alternating inputs designed to exceed 16-bit range if not clamped
-        // In Daubechies-4: |h| sum ~ 1.9, so full-scale input (+32767) with tap alignment can produce > 60,000
-        for (i = 0; i < 64; i = i + 1) begin
+        check_sat_active  = 1;
+        sat_outputs_seen  = 0;
+        sat_clamped_count = 0;
+        sat_oob_count     = 0;
+
+        // Feed full-scale step/alternating pattern designed to push db4 outputs to clamp rails
+        for (i = 0; i < 256; i = i + 1) begin
             @(posedge clk);
             sample_valid <= 1'b1;
             ch_in        <= 5'd0;
-            sample_in    <= (i % 2 == 0) ? 16'sd32767 : -16'sd32768;
+            sample_in    <= (i % 16 < 8) ? 16'sd32767 : -16'sd32768;
             @(posedge clk);
             sample_valid <= 1'b0;
             repeat (15) @(posedge clk);
         end
-        repeat (50) @(posedge clk);
+        repeat (100) @(posedge clk);
+        check_sat_active = 0;
 
-        $display("[PASS] Saturation logic verified: outputs clamped properly within [-32768, 32767]!");
+        if (sat_outputs_seen > 0 && sat_clamped_count > 0 && sat_oob_count == 0) begin
+            $display("[PASS] Saturation verified: %0d outputs checked, %0d clamped at rails, 0 OOB/X!",
+                     sat_outputs_seen, sat_clamped_count);
+        end else begin
+            $display("[FAIL] Saturation check failed: seen=%0d clamped=%0d oob=%0d",
+                     sat_outputs_seen, sat_clamped_count, sat_oob_count);
+            failed_tests = failed_tests + 1;
+        end
+
+        // =====================================================================
+        // Test 4: Queue collision / overflow detection under illegal 1-cycle input burst
+        // =====================================================================
+        $display("\n[TEST 4] Testing overflow_err flags back-to-back multi-level collisions...");
+        rst_n = 0;
+        repeat (5) @(posedge clk);
+        rst_n = 1;
+        repeat (5) @(posedge clk);
+        for (i = 0; i < 256; i = i + 1) begin
+            @(posedge clk);
+            sample_valid <= 1'b1;
+            ch_in        <= i % NUM_CHANNELS;
+            sample_in    <= 16'sd1000;
+        end
+        @(posedge clk);
+        sample_valid <= 1'b0;
+        repeat (100) @(posedge clk);
+        if (overflow_err === 1'b1) begin
+            $display("[PASS] overflow_err asserted under illegal back-to-back sample burst!");
+        end else begin
+            $display("[FAIL] overflow_err stayed 0 during collision stress test!");
+            failed_tests = failed_tests + 1;
+        end
 
         // =====================================================================
         // Final Summary

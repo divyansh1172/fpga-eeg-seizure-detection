@@ -249,7 +249,7 @@ module tb_top_seizure_detector;
 
         if (dut.seizure_alarm_latched == 1'b1) begin
             $display("[PASS] Seizure alarm latched successfully!");
-            $display("  Alarm Count: %0d | Detection Timestamp: %0d s", dut.alarm_counter, dut.latched_latency);
+            $display("  Alarm Count: %0d | Detection Timestamp: %0d s", dut.alarm_counter, dut.alarm_timestamp);
         end else begin
             $display("[FAIL] Seizure alarm was not asserted!");
             failed_tests = failed_tests + 1;

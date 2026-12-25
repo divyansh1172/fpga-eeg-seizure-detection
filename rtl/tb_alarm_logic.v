@@ -42,7 +42,7 @@ module tb_alarm_logic;
     wire [2:0]  consec_count;
     wire        refractory_active;
     wire [5:0]  refractory_timer;
-    wire [15:0] latched_latency;
+    wire [15:0] alarm_timestamp;
     wire        tx_trigger;
 
     // Unit Under Test: alarm_logic
@@ -61,7 +61,7 @@ module tb_alarm_logic;
         .consec_count(consec_count),
         .refractory_active(refractory_active),
         .refractory_timer(refractory_timer),
-        .latched_latency(latched_latency),
+        .alarm_timestamp(alarm_timestamp),
         .tx_trigger(tx_trigger)
     );
 
@@ -154,8 +154,8 @@ module tb_alarm_logic;
         send_decision(1); // 2
         send_decision(1); // 3 -> ALARM!
 
-        if (alarm_latched == 1 && alarm_count == 1 && latched_latency == 16'd15 && refractory_timer == 30) begin
-            $display("[PASS] k=3 triggered alarm on 3rd consecutive positive! Latency=%0d s", latched_latency);
+        if (alarm_latched == 1 && alarm_count == 1 && alarm_timestamp == 16'd15 && refractory_timer == 30) begin
+            $display("[PASS] k=3 triggered alarm on 3rd consecutive positive! Timestamp=%0d s", alarm_timestamp);
         end else begin
             $display("ERROR: Alarm failed to trigger on 3rd window!");
             failed_tests = failed_tests + 1;
@@ -216,7 +216,7 @@ module tb_alarm_logic;
         k_sel = 2'b00; // k=1
         playback_seconds = 16'd50;
         send_decision(1);
-        if (alarm_count == 2 && latched_latency == 16'd50) begin
+        if (alarm_count == 2 && alarm_timestamp == 16'd50) begin
             $display("[PASS] k=1 triggered alarm immediately on 1st positive!");
         end else begin
             $display("ERROR: k=1 failed!");
