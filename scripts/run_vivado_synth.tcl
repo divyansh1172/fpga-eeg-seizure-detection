@@ -7,6 +7,7 @@
 # ==============================================================================
 
 set PROJ_DIR [file normalize [file join [file dirname [info script]] ".."]]
+cd $PROJ_DIR
 set RTL_DIR  [file join $PROJ_DIR "rtl"]
 set RES_DIR  [file join $PROJ_DIR "results"]
 set XDC_FILE [file join $PROJ_DIR "rtl" "boolean_board.xdc"]
@@ -39,20 +40,16 @@ foreach f $SYNTH_FILES {
     read_verilog $f
 }
 
-# 1b. Add Memory Initialization Files (weights.mem)
+# 1b. Add Memory Initialization Files (single canonical source in rtl/)
 puts "\n--> Adding Memory Initialization Files..."
-if {[file exists [file join $PROJ_DIR "weights.mem"]]} {
-    add_files [file join $PROJ_DIR "weights.mem"]
-}
-if {[file exists [file join $RTL_DIR "weights.mem"]]} {
-    add_files [file join $RTL_DIR "weights.mem"]
-}
+add_files [file join $RTL_DIR "weights.mem"]
+add_files [file join $RTL_DIR "bias.mem"]
 
 # 2. Read Physical XDC Constraints
 puts "\n--> Reading Board Pin & Timing Constraints..."
 read_xdc $XDC_FILE
 
-# 3. Logic Synthesis
+# 3. Logic Synthesis (uses default rtl/weights.mem and rtl/bias.mem relative to PROJ_DIR)
 puts "\n--> Running Logic Synthesis (Top: top_seizure_detector)..."
 synth_design -top top_seizure_detector -part xc7s50csga324-1 -flatten_hierarchy rebuilt
 
@@ -79,7 +76,14 @@ report_timing_summary -max_paths 10 -file [file join $RES_DIR "vivado_timing_sum
 report_power -file [file join $RES_DIR "vivado_power_report.rpt"]
 report_drc -file [file join $RES_DIR "vivado_drc_routed.rpt"]
 
-# 7. Bitstream Generation
+# 7. Timing Gate & Bitstream Generation
+set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
+puts "\n--> Setup Timing Check: WNS = $wns ns"
+if {$wns < 0.0} {
+    puts "ERROR: Timing constraints NOT met (WNS = $wns ns). Aborting bitstream generation."
+    exit 1
+}
+
 puts "\n--> Generating FPGA Bitstream (top_seizure_detector.bit)..."
 write_bitstream -force [file join $RES_DIR "top_seizure_detector.bit"]
 

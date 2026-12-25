@@ -17,15 +17,17 @@ module top_seizure_detector #(
     parameter NUM_CHANNELS  = 22,
     parameter NUM_SUBBANDS  = 4,
     parameter TOTAL_FEATS   = 176,
-    parameter DATA_WIDTH    = 16
+    parameter DATA_WIDTH    = 16,
+    parameter WEIGHTS_FILE  = "rtl/weights.mem",
+    parameter BIAS_FILE     = "rtl/bias.mem"
 )(
     input  wire        clk,          // 100 MHz onboard clock (Pin F14)
     input  wire        rst,          // Active-high synchronous reset button BTN0 (Pin J2)
     input  wire [3:1]  btn,          // Pushbuttons BTN1..BTN3
     
     // USB-UART Bridge interface
-    input  wire        uart_rxd,     // RXD serial data from PC (Pin V15)
-    output wire        uart_txd,     // TXD serial telemetry to PC (Pin W15)
+    input  wire        uart_rxd,     // RXD serial data from PC (Pin V12)
+    output wire        uart_txd,     // TXD serial telemetry to PC (Pin U11)
     
     // Slide switches
     input  wire [15:0] sw,           // sw[1:0] configure alarm persistence k (1, 2, 3, 5)
@@ -35,8 +37,8 @@ module top_seizure_detector #(
     
     // RGB Status LED 0
     output reg         rgb0_r,       // Red (Alarm indicator, Pin V6)
-    output reg         rgb0_g,       // Green (Streaming OK indicator, Pin U6)
-    output reg         rgb0_b,       // Blue (Pin U7)
+    output reg         rgb0_g,       // Green (Streaming OK indicator, Pin V4)
+    output reg         rgb0_b,       // Blue (Pin U6)
     
     // Dual 4-digit 7-segment display (8 digits total)
     output wire [7:0]  anode,        // Active-low digit enables
@@ -111,11 +113,6 @@ module top_seizure_detector #(
     reg signed [DATA_WIDTH-1:0] sample_in;
     reg                         sample_valid;
 
-    // Diagnostic & error monitoring counters
-    reg [15:0] frame_err_count;
-    reg [15:0] dropped_frame_count;
-    reg [15:0] sync_err_count;
-
     // Sample and window pacing counters
     reg [8:0]  ch_sample_counter; // 0..255 frames per 1-second hop (fs=256 Hz)
     reg [15:0] playback_seconds;
@@ -135,16 +132,12 @@ module top_seizure_detector #(
             hop_sync            <= 1'b0;
             hop_drain_cnt       <= 8'd0;
             hop_drain_active    <= 1'b0;
-            frame_err_count     <= 16'd0;
-            dropped_frame_count <= 16'd0;
-            sync_err_count      <= 16'd0;
         end else begin
             sample_valid <= 1'b0;
 
-            // Track physical UART framing errors
+            // Abort in-flight frame on physical UART framing error
             if (frame_err) begin
-                frame_err_count <= frame_err_count + 1'b1;
-                pkt_state       <= PKT_SYNC; // Abort in-flight frame on framing error
+                pkt_state <= PKT_SYNC;
             end
 
             if (byte_valid) begin
@@ -152,8 +145,6 @@ module top_seizure_detector #(
                     PKT_SYNC: begin
                         if (byte_data == 8'hAA) begin
                             pkt_state <= PKT_CHAN;
-                        end else begin
-                            sync_err_count <= sync_err_count + 1'b1;
                         end
                     end
 
@@ -162,13 +153,11 @@ module top_seizure_detector #(
                             curr_ch   <= byte_data[4:0];
                             pkt_state <= PKT_MSB;
                         end else if (byte_data == 8'hAA) begin
-                            // Robust resync heuristic: previous frame truncated, this is new header
-                            pkt_state           <= PKT_CHAN;
-                            dropped_frame_count <= dropped_frame_count + 1'b1;
+                            // Resync: previous frame truncated, this is new header
+                            pkt_state <= PKT_CHAN;
                         end else begin
                             // Invalid channel ID: drop and return to sync search
-                            pkt_state           <= PKT_SYNC;
-                            dropped_frame_count <= dropped_frame_count + 1'b1;
+                            pkt_state <= PKT_SYNC;
                         end
                     end
 
@@ -308,17 +297,19 @@ module top_seizure_detector #(
                                       feat_data_raw[15:0];
 
     // =========================================================================
-    // 5. Offline Folded Linear SVM Weight ROM & Classifier
+    // 5. Offline Folded Linear SVM Weight/Bias ROM & Classifier
     // Evaluates: y = sum(w_eff * X) + b_eff in 176 clock cycles
     // =========================================================================
     reg signed [15:0] svm_weight_rom [0:TOTAL_FEATS-1];
-    localparam signed [31:0] SVM_BIAS_EFF = 32'shFFD11248; // Exact 32-bit offline folded bias (-3075512, chb03_candidate_1s)
+    reg signed [31:0] svm_bias_rom   [0:0];
 
     initial begin
-        $readmemh("weights.mem", svm_weight_rom);
+        $readmemh(WEIGHTS_FILE, svm_weight_rom);
+        $readmemh(BIAS_FILE, svm_bias_rom);
     end
 
     wire signed [15:0] current_weight = svm_weight_rom[feat_index];
+    wire signed [31:0] current_bias   = svm_bias_rom[0];
 
     wire svm_done;
     wire svm_decision;
@@ -336,7 +327,7 @@ module top_seizure_detector #(
         .start(feat_stream_start),
         .feat_data(feat_data_16),
         .weight_data(current_weight),
-        .bias_data(SVM_BIAS_EFF),
+        .bias_data(current_bias),
         .done(svm_done),
         .decision(svm_decision),
         .score(svm_score)
