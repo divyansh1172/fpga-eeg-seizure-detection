@@ -129,8 +129,8 @@ module feature_accumulator #(
         reg [1:0]    sband;
         reg [37:0]   e_round;
         reg [25:0]   ll_round;
-        reg [18:0]   e_shift;
-        reg [18:0]   ll_shift;
+        reg [19:0]   e_shift;
+        reg [22:0]   ll_shift;
         reg [15:0]   sat_val;
         begin
             sband = b_addr[1:0];
@@ -142,12 +142,12 @@ module feature_accumulator #(
                     2'd3: e_round = e_raw + 38'd131072; // A5 (Nb=8):  shift 18
                 endcase
                 case (sband)
-                    2'd0: e_shift = e_round[37:20];
-                    2'd1: e_shift = e_round[37:19];
+                    2'd0: e_shift = {2'b00, e_round[37:20]};
+                    2'd1: e_shift = {1'b0,  e_round[37:19]};
                     2'd2: e_shift = e_round[37:18];
                     2'd3: e_shift = e_round[37:18];
                 endcase
-                sat_val = (e_shift > 19'sd32767) ? 16'sd32767 : e_shift[15:0];
+                sat_val = (e_shift > 20'd32767) ? 16'sd32767 : e_shift[15:0];
                 normalize_feature = { {(FEAT_WIDTH-16){1'b0}}, sat_val };
             end else begin
                 case (sband)
@@ -157,12 +157,12 @@ module feature_accumulator #(
                     2'd3: ll_round = ll_raw + 26'd4;  // A5 (Nb=7):  shift 3
                 endcase
                 case (sband)
-                    2'd0: ll_shift = ll_round[23:5];
-                    2'd1: ll_shift = ll_round[22:4];
-                    2'd2: ll_shift = ll_round[21:3];
-                    2'd3: ll_shift = ll_round[21:3];
+                    2'd0: ll_shift = {2'b00, ll_round[25:5]};
+                    2'd1: ll_shift = {1'b0,  ll_round[25:4]};
+                    2'd2: ll_shift = ll_round[25:3];
+                    2'd3: ll_shift = ll_round[25:3];
                 endcase
-                sat_val = (ll_shift > 19'sd32767) ? 16'sd32767 : ll_shift[15:0];
+                sat_val = (ll_shift > 23'd32767) ? 16'sd32767 : ll_shift[15:0];
                 normalize_feature = { {(FEAT_WIDTH-16){1'b0}}, sat_val };
             end
         end
@@ -348,14 +348,14 @@ module feature_accumulator #(
                 p_valid <= 1'b0;
             end
 
-            // Delay ping-pong swap by 1-2 cycles if Stage 1/2 has an in-flight write
-            if ((window_sync || sync_pending) && !in_fire && !p_valid) begin
+            // Delay ping-pong swap until Stage 1/2 are drained AND any active stream is idle
+            if ((window_sync || sync_pending) && !in_fire && !p_valid && (stream_state == S_IDLE)) begin
                 stream_buf   <= active_buf;
                 active_buf   <= ~active_buf;
                 stream_state <= S_START;
                 sync_pending <= 1'b0;
                 feat_ready   <= 1'b0;
-            end else if (window_sync && (in_fire || p_valid)) begin
+            end else if (window_sync && (in_fire || p_valid || (stream_state != S_IDLE))) begin
                 sync_pending <= 1'b1;
                 feat_ready   <= 1'b0;
             end else if (stream_state != S_STREAM || feat_index != (TOTAL_FEATS - 1)) begin

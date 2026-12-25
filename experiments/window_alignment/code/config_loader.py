@@ -16,7 +16,8 @@ def load_config(config_path_or_name: str) -> Dict[str, Any]:
     configs_dir = Path(__file__).resolve().parent.parent / "configs"
 
     path = Path(config_path_or_name)
-    if not path.is_file():
+    explicit_file = path.is_file()
+    if not explicit_file:
         if config_path_or_name in ("1s", "window_1s", "A", "a"):
             candidates = [configs_dir / "window_1s.json", configs_dir / "window_1s.yaml"]
         elif config_path_or_name in ("2s", "window_2s", "B", "b"):
@@ -35,10 +36,11 @@ def load_config(config_path_or_name: str) -> Dict[str, Any]:
     if path.suffix.lower() == ".json":
         return json.loads(text)
 
-    # Prefer sibling .json to keep zero external dependency; otherwise require real PyYAML
-    json_alt = path.with_suffix(".json")
-    if json_alt.is_file():
-        return json.loads(json_alt.read_text(encoding="utf-8"))
+    # Prefer sibling .json only for shorthand key lookups, never override an explicit .yaml path
+    if not explicit_file:
+        json_alt = path.with_suffix(".json")
+        if json_alt.is_file():
+            return json.loads(json_alt.read_text(encoding="utf-8"))
 
-    import yaml  # Raises ImportError loudly if PyYAML is missing and no .json sibling exists
+    import yaml  # Raises ImportError loudly if PyYAML is missing
     return yaml.safe_load(text)

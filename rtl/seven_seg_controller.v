@@ -64,6 +64,10 @@ module seven_seg_controller #(
     wire [3:0] d3 = (bcd_shift[15:12] >= 4'd5) ? (bcd_shift[15:12] + 4'd3) : bcd_shift[15:12];
     wire [15:0] bcd_next = {d3[2:0], d2, d1, d0, bcd_bin[15]};
 
+    // Clamp to 9999 (4-digit display ceiling; also keeps 16'hFFFF sentinel unreachable)
+    wire [15:0] time_clamped  = (playback_time   > 16'd9999) ? 16'd9999 : playback_time;
+    wire [15:0] alarm_clamped = (alarm_timestamp > 16'd9999) ? 16'd9999 : alarm_timestamp;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bcd_busy      <= 1'b0;
@@ -73,24 +77,24 @@ module seven_seg_controller #(
             bcd_shift     <= 16'd0;
             bcd_time_reg  <= 16'd0;
             bcd_alarm_reg <= 16'd0;
-            // Sentinel forces initial conversion after reset even when inputs are 0
+            // Sentinel forces initial conversion after reset even when clamped inputs are 0
             last_time_in  <= 16'hFFFF;
             last_alarm_in <= 16'hFFFF;
         end else if (!bcd_busy) begin
-            if (playback_time != last_time_in) begin
+            if (time_clamped != last_time_in) begin
                 bcd_busy     <= 1'b1;
                 bcd_sel      <= 1'b0;
                 bcd_step     <= 5'd0;
-                bcd_bin      <= playback_time;
+                bcd_bin      <= time_clamped;
                 bcd_shift    <= 16'd0;
-                last_time_in <= playback_time;
-            end else if (alarm_timestamp != last_alarm_in) begin
+                last_time_in <= time_clamped;
+            end else if (alarm_clamped != last_alarm_in) begin
                 bcd_busy      <= 1'b1;
                 bcd_sel       <= 1'b1;
                 bcd_step      <= 5'd0;
-                bcd_bin       <= alarm_timestamp;
+                bcd_bin       <= alarm_clamped;
                 bcd_shift     <= 16'd0;
-                last_alarm_in <= alarm_timestamp;
+                last_alarm_in <= alarm_clamped;
             end
         end else begin
             bcd_shift <= bcd_next;

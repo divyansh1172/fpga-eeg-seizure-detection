@@ -246,7 +246,35 @@ module tb_iir_biquad;
                 $display("[PASS] Test 3: High-amplitude inputs (9000, 16384, 32767) matched within <= 1 LSB!");
             end else begin
                 $display("[FAIL] Test 3: %0d high-amplitude overflow errors detected!", high_amp_errors);
-                max_abs_err = max_abs_err + high_amp_errors;
+                max_abs_err = max_abs_err + high_amp_errors + 1;
+            end
+        end
+
+        // -------------------------------------------------------------
+        // Test 4: reset_state mid-flight aborts pending output (no stale out_valid)
+        // -------------------------------------------------------------
+        $display("\n[TEST 4] Testing reset_state aborts in-flight sample cleanly...");
+        @(posedge clk);
+        sample_valid <= 1'b1; ch_in <= 5'd0; sample_in <= 16'sd12345;
+        @(posedge clk);
+        sample_valid <= 1'b0;
+        // Pulse reset_state while sample is inside S_SEC0_A..S_SEC1_B
+        @(posedge clk);
+        reset_state <= 1'b1;
+        @(posedge clk);
+        reset_state <= 1'b0;
+        begin : test_abort
+            integer c_i, stale_seen;
+            stale_seen = 0;
+            for (c_i = 0; c_i < 10; c_i = c_i + 1) begin
+                @(posedge clk);
+                if (out_valid) stale_seen = stale_seen + 1;
+            end
+            if (stale_seen == 0) begin
+                $display("[PASS] Test 4: reset_state aborted in-flight sample (0 stale out_valid).");
+            end else begin
+                $display("[FAIL] Test 4: Saw %0d stale out_valid pulse(s) after reset_state!", stale_seen);
+                max_abs_err = max_abs_err + stale_seen + 1;
             end
         end
 

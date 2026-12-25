@@ -43,13 +43,17 @@ def load_svm_effective_params(
       b_eff = intercept - sum(coef * mean / scale)
     Shared across golden/golden.py and tools/export_svm.py.
     """
+    model_path = Path(models_dir) / f"{subject}_fold0_model.pkl"
     if cache_dir is not None:
         npy_w = Path(cache_dir) / f"w_eff_{subject}.npy"
         npy_b = Path(cache_dir) / f"b_eff_{subject}.npy"
         if npy_w.exists() and npy_b.exists():
-            return np.load(npy_w), float(np.load(npy_b)[0])
+            cache_fresh = (not model_path.exists()) or (
+                min(npy_w.stat().st_mtime, npy_b.stat().st_mtime) >= model_path.stat().st_mtime
+            )
+            if cache_fresh:
+                return np.load(npy_w), float(np.load(npy_b)[0])
 
-    model_path = Path(models_dir) / f"{subject}_fold0_model.pkl"
     if not model_path.exists():
         raise FileNotFoundError(f"Model file not found: {model_path}")
 

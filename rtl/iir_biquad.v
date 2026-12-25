@@ -199,16 +199,18 @@ module iir_biquad #(
             if (reset_state) begin
                 clearing  <= 1'b1;
                 clear_idx <= 5'd0;
-            end else if (clearing) begin
-                if (clear_idx == NUM_CHANNELS - 1)
-                    clearing <= 1'b0;
-                else
-                    clear_idx <= clear_idx + 1'b1;
-            end
+                state     <= S_IDLE;
+            end else begin
+                if (clearing) begin
+                    if (clear_idx == NUM_CHANNELS - 1)
+                        clearing <= 1'b0;
+                    else
+                        clear_idx <= clear_idx + 1'b1;
+                end
 
-            case (state)
+                case (state)
                 S_IDLE: begin
-                    if (sample_valid && (ch_in < NUM_CHANNELS) && !clearing) begin
+                    if (sample_valid && (ch_in < NUM_CHANNELS) && !clearing && !reset_state) begin
                         latched_ch <= ch_in;
                         latched_x  <= sample_in;
 
@@ -264,7 +266,8 @@ module iir_biquad #(
                 end
 
                 default: state <= S_IDLE;
-            endcase
+                endcase
+            end
         end
     end
 

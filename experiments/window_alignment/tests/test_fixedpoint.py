@@ -199,5 +199,40 @@ class TestFixedPoint(unittest.TestCase):
         f_sat.process_sample(32767)
         self.assertLessEqual(abs(int(f_sat.s0_y1)), 1 << 37)
 
+    def test_stale_npy_cache_ignored_when_pkl_newer(self):
+        """load_svm_effective_params must reload .pkl when it is newer than cached .npy files."""
+        import os, pickle, tempfile, time
+        import fixedpoint_evaluation as fe
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            np.save(d / "w_eff_sub.npy", np.zeros(176))
+            np.save(d / "b_eff_sub.npy", np.array([0.0]))
+            old_t = time.time() - 100
+            os.utime(d / "w_eff_sub.npy", (old_t, old_t))
+            os.utime(d / "b_eff_sub.npy", (old_t, old_t))
+            payload = {
+                "clf": MockModel(np.full(176, 2.0), 1.0),
+                "scaler": MockScaler(np.zeros(176), np.ones(176)),
+            }
+            with open(d / "sub_fold0_model.pkl", "wb") as f:
+                pickle.dump(payload, f)
+            w_eff, b_eff = fe.load_svm_effective_params("sub", d, cache_dir=d)
+            self.assertAlmostEqual(float(w_eff[0]), 2.0)
+            self.assertAlmostEqual(b_eff, 1.0)
+
+    def test_explicit_yaml_not_shadowed_by_sibling_json(self):
+        """Passing an explicit .yaml path must not silently load a sibling .json."""
+        import tempfile, json
+        from config_loader import load_config
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "sample.json").write_text(json.dumps({"from": "json"}))
+            (d / "sample.yaml").write_text("from: yaml\n")
+            try:
+                cfg = load_config(str(d / "sample.yaml"))
+            except ImportError:
+                return  # Failing loudly without PyYAML is the expected non-shadowing behavior
+            self.assertEqual(cfg["from"], "yaml")
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,7 @@ run_test() {
         fi
         if vvp "$sim_bin" > "${sim_bin}.log" 2>&1; then
             if grep -Ei "ALL.*PASSED|TESTS PASSED" "${sim_bin}.log" > /dev/null 2>&1 && \
-               ! grep -E "\[FAIL\]|FAILED with" "${sim_bin}.log" > /dev/null 2>&1; then
+               ! grep -E "\[FAIL\]|FAILED with|VERIFICATION FAILED" "${sim_bin}.log" > /dev/null 2>&1; then
                 echo "[PASS]"
                 RESULTS+=("$(printf "%-38s | PASS" "$name")")
                 PASSED_COUNT=$((PASSED_COUNT + 1))

@@ -79,7 +79,7 @@ report_drc -file [file join $RES_DIR "vivado_drc_routed.rpt"]
 # 7. Timing Gate & Bitstream Generation
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 puts "\n--> Setup Timing Check: WNS = $wns ns"
-if {$wns < 0.0} {
+if {![string is double -strict $wns] || $wns < 0.0} {
     puts "ERROR: Timing constraints NOT met (WNS = $wns ns). Aborting bitstream generation."
     exit 1
 }

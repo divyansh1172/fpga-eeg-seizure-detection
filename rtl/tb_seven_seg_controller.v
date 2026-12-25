@@ -129,6 +129,36 @@ module tb_seven_seg_controller;
             $display("[PASS] Display 0 shows full 4-digit ALARM timestamp 2996 (no truncation)!");
         end
 
+        // Test 3: Clamping at 9999 (10000 and 65535 must display "9999", not wrap mod 10000)
+        // Plus rapid mid-conversion update must settle to final value 0000
+        @(posedge clk);
+        playback_time   <= 16'd10000;
+        alarm_timestamp <= 16'd65535;
+        repeat (60) @(posedge clk);
+        scan_all_digits();
+        if (cap_seg1[7] !== CH_9 || cap_seg1[6] !== CH_9 || cap_seg1[5] !== CH_9 || cap_seg1[4] !== CH_9 ||
+            cap_seg[3]  !== CH_9 || cap_seg[2]  !== CH_9 || cap_seg[1]  !== CH_9 || cap_seg[0]  !== CH_9) begin
+            $display("[FAIL] Clamping >= 10000 to 9999 failed!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Values 10000 and 65535 clamp cleanly to 9999 (no wrap)!");
+        end
+
+        // Mid-conversion change to 0
+        @(posedge clk);
+        playback_time <= 16'd1234;
+        repeat (5) @(posedge clk); // While bcd_busy is asserted
+        playback_time <= 16'd0;
+        repeat (60) @(posedge clk);
+        scan_all_digits();
+        if (cap_seg1[7] !== 7'b1000000 || cap_seg1[6] !== 7'b1000000 ||
+            cap_seg1[5] !== 7'b1000000 || cap_seg1[4] !== 7'b1000000) begin
+            $display("[FAIL] Mid-conversion update did not settle to 0000!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Mid-conversion update settled cleanly to 0000!");
+        end
+
         if (failed_tests == 0) begin
             $display("ALL TESTS PASSED! 7-Segment controller verified.");
         end else begin

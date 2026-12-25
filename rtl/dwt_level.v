@@ -171,6 +171,7 @@ module dwt_level #(
                 state     <= S_IDLE;
                 drop_err  <= 1'b0;
             end else begin
+                // Wait 22 cycles after reset_state before driving in_valid; keep drop_err active so no drop is silent
                 if (in_valid && !accept_sample) begin
                     drop_err <= 1'b1;
                 end

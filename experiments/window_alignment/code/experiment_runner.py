@@ -148,10 +148,13 @@ class ExperimentRunner:
         
         records = []
         for npz_path in npz_files:
-            data = np.load(npz_path, allow_pickle=True)
-            raw_sig = data["signals"]
-            num_samples = raw_sig.shape[1]
-            sz_intervals = [tuple(x) for x in data["seizure_intervals"]]
+            with np.load(npz_path, allow_pickle=True) as data:
+                raw_sig = data["signals"]
+                num_samples = raw_sig.shape[1]
+                sz_intervals = [tuple(x) for x in data["seizure_intervals"]]
+                rec_subject = str(data.get("subject", subject))
+                rec_filename = str(data.get("filename", npz_path.stem))
+                rec_duration = float(data.get("duration_sec", num_samples / fs))
             
             # Apply causal bandpass
             filt_sig = apply_causal_bandpass(raw_sig, sos)
@@ -170,13 +173,13 @@ class ExperimentRunner:
             feats = self.extract_features_from_signals(filt_sig, starts_samp, window_samples)
             
             records.append({
-                "subject": str(data.get("subject", subject)),
-                "filename": str(data.get("filename", npz_path.stem)),
+                "subject": rec_subject,
+                "filename": rec_filename,
                 "features": feats,
                 "window_starts_sec": starts_sec,
                 "window_labels": labels,
                 "seizure_intervals": sz_intervals,
-                "duration_sec": float(data.get("duration_sec", num_samples / fs)),
+                "duration_sec": rec_duration,
                 "total_windows": len(labels),
                 "positive_windows": int(np.sum(labels))
             })
