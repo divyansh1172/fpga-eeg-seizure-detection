@@ -1,0 +1,25 @@
+# Simulation & build artifacts
+sim_*
+build/
+*.bit
+*.log
+
+# Archives & backups
+*.zip
+*.bak*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Raw & processed datasets (Course Rule 9: never commit .edf or .npz)
+data/raw/
+data/processed/
+*.edf
+*.npz
