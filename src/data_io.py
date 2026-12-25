@@ -129,8 +129,8 @@ def evaluate_subject_rules(summary_dir: Path):
             with open(summary_path, "r", encoding="utf-8", errors="replace") as f:
                 full_text = f.read()
 
-            has_ecg = "ECG" in full_text
-            has_vns = "VNS" in full_text
+            has_ecg = bool(re.search(r"\bECG\b", full_text))
+            has_vns = bool(re.search(r"\bVNS\b", full_text))
             channel_count = len(channels)
 
             passes_seizures = total_seizures >= 3

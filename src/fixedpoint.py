@@ -40,19 +40,6 @@ def quantize_to_b_bits(val: np.ndarray, b: int, max_val: float) -> tuple:
     return int_val, scale, dequant
 
 
-def fixed_point_dwt_1level(x_int: np.ndarray, h_int: np.ndarray, g_int: np.ndarray, coeff_scale: float) -> tuple:
-    """
-    Fixed point 1-level DWT using integer multiply-accumulate and right-shift.
-    """
-    low_out = np.convolve(x_int, h_int, mode="full")[:len(x_int) + len(h_int) - 1]
-    high_out = np.convolve(x_int, g_int, mode="full")[:len(x_int) + len(g_int) - 1]
-
-    # Decimate by 2 and rescale
-    approx = (low_out[len(h_int)-1::2] / coeff_scale).astype(np.int64)
-    detail = (high_out[len(g_int)-1::2] / coeff_scale).astype(np.int64)
-    return approx, detail
-
-
 def compute_sqnr(ref: np.ndarray, quantized: np.ndarray) -> float:
     """Computes Signal-to-Quantization-Noise Ratio in dB."""
     noise = ref - quantized
@@ -65,8 +52,8 @@ def compute_sqnr(ref: np.ndarray, quantized: np.ndarray) -> float:
 
 def run_wordlength_sweep(subject: str = "chb01"):
     """
-    Sweeps word length B in {8, 10, 12, 14, 16} bits on representative clips.
-    Measures SQNR and relative feature error vs B.
+    shortcut: measures input quantization on 1 single 2s window normalized to its peak;
+    full RTL fixed-point validation lives in experiments/window_alignment/code/fixedpoint_evaluation.py.
     """
     processed_files = sorted(list(PROCESSED_DATA_DIR.glob(f"{subject}_*.npz")))
     if not processed_files:
@@ -166,7 +153,7 @@ def export_hex_test_vectors(subject: str = "chb01"):
 
     # Extract 1st channel of 1st window for clean level-1 DWT RTL testbench
     ch0_sig = seizure_rec["signals"][0, :WINDOW_SAMPLES]
-    # Quantize to 16-bit integer
+    # Quantize to 16-bit integer (historical 2s mid-term vectors use 100 LSB/uV; FPGA RTL uses 20 LSB/uV)
     int16_sig = np.clip(np.round(ch0_sig * 100), -32768, 32767).astype(np.int16)
 
     # Compute level-1 DWT reference

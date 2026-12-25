@@ -73,76 +73,15 @@ class SimpleStandardScaler:
         return self.fit(X).transform(X)
 
 def _get_linear_classifier(C: float = 1.0, class_weight: str = "balanced", random_seed: int = 42, max_iter: int = 20000):
-    """
-    Returns LinearSVC classifier from scikit-learn if available,
-    or a fallback pure-NumPy Pegasos/SGD linear SVM solver.
-    """
-    try:
-        from sklearn.svm import LinearSVC
-        return LinearSVC(
-            C=C,
-            class_weight=class_weight,
-            random_state=random_seed,
-            max_iter=max_iter,
-            dual="auto"
-        )
-    except ImportError:
-        # Fallback pure-NumPy Linear SVM solver using Subgradient Descent (Pegasos)
-        class NumpyLinearSVM:
-            def __init__(self, C=1.0, max_iter=20000, random_state=42):
-                self.C = C
-                self.max_iter = max_iter
-                self.random_state = random_state
-                self.coef_ = None
-                self.intercept_ = None
-
-            def fit(self, X, y):
-                np.random.seed(self.random_state)
-                X = np.asarray(X, dtype=np.float64)
-                # Map labels to {-1, +1}
-                y_bin = np.where(np.asarray(y) == 1, 1.0, -1.0)
-                n_samples, n_features = X.shape
-                
-                # Class weights
-                n_pos = np.sum(y_bin == 1.0)
-                n_neg = np.sum(y_bin == -1.0)
-                w_pos = n_samples / (2.0 * max(1, n_pos))
-                w_neg = n_samples / (2.0 * max(1, n_neg))
-                sample_weights = np.where(y_bin == 1.0, w_pos, w_neg)
-                
-                # Subgradient descent
-                w = np.zeros(n_features, dtype=np.float64)
-                b = 0.0
-                lambda_param = 1.0 / (self.C * n_samples)
-                
-                lr0 = 0.01
-                for it in range(1, min(self.max_iter, 5000) + 1):
-                    lr = lr0 / np.sqrt(it)
-                    idx = np.random.randint(0, n_samples)
-                    xi = X[idx]
-                    yi = y_bin[idx]
-                    swi = sample_weights[idx]
-                    
-                    margin = yi * (np.dot(w, xi) + b)
-                    if margin < 1.0:
-                        w = (1.0 - lr * lambda_param) * w + lr * self.C * swi * yi * xi
-                        b = b + lr * self.C * swi * yi * 0.1
-                    else:
-                        w = (1.0 - lr * lambda_param) * w
-                        
-                self.coef_ = np.array([w], dtype=np.float64)
-                self.intercept_ = np.array([b], dtype=np.float64)
-                return self
-
-            def decision_function(self, X):
-                X = np.asarray(X, dtype=np.float64)
-                return np.dot(X, self.coef_[0]) + self.intercept_[0]
-
-            def predict(self, X):
-                scores = self.decision_function(X)
-                return np.where(scores > 0.0, 1, 0)
-
-        return NumpyLinearSVM(C=C, max_iter=max_iter, random_state=random_seed)
+    """Returns sklearn LinearSVC; fails loudly if scikit-learn is missing instead of running a different solver."""
+    from sklearn.svm import LinearSVC
+    return LinearSVC(
+        C=C,
+        class_weight=class_weight,
+        random_state=random_seed,
+        max_iter=max_iter,
+        dual="auto"
+    )
 
 class ExperimentRunner:
     """

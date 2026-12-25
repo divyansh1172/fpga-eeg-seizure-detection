@@ -7,7 +7,7 @@ Purpose: Self-contained, deterministic signal preprocessing, 5-level Daubechies-
          Operates with pure NumPy/SciPy (no PyWavelets dependency required).
 """
 
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 import numpy as np
 import scipy.signal as signal
 
@@ -131,6 +131,59 @@ def extract_window_features_176(
             features.extend([e, ll])
             
     return np.array(features, dtype=np.float32)
+
+def compute_dwt_5levels_causal_stream(
+    signals: np.ndarray,
+    window_samples: int = 256,
+    hop_samples: int = 256,
+    retained_bands: List[str] = RETAINED_BANDS
+) -> np.ndarray:
+    """
+    Continuous causal 5-level db4 DWT + Energy/Line-Length extraction carrying
+    filter shift registers and decimation phases across windows (matching dwt_level.v).
+    signals shape: (num_channels, num_samples)
+    Returns: (num_windows, 176) float32 array.
+    """
+    num_channels, num_samples = signals.shape
+    if num_samples < window_samples:
+        return np.empty((0, num_channels * len(retained_bands) * 2), dtype=np.float32)
+
+    num_windows = (num_samples - window_samples) // hop_samples + 1
+    out = np.zeros((num_windows, num_channels * len(retained_bands) * 2), dtype=np.float32)
+    # Only non-overlapping causal streaming maps directly to the single-pass RTL state
+    if hop_samples != window_samples:
+        raise ValueError(f"Causal streaming DWT requires hop_samples == window_samples (got {hop_samples} vs {window_samples})")
+
+    for ch in range(num_channels):
+        regs = [np.zeros(8, dtype=np.float64) for _ in range(5)]
+        phases = [0] * 5
+        for w_idx in range(num_windows):
+            start = w_idx * window_samples
+            coeffs = {b: [] for b in retained_bands}
+            for n in range(start, start + window_samples):
+                inp = float(signals[ch, n])
+                for lvl in range(5):
+                    regs[lvl][1:] = regs[lvl][:-1]
+                    regs[lvl][0] = inp
+                    if phases[lvl] == 1:
+                        a = float(np.sum(regs[lvl] * DB4_DEC_LO))
+                        d = float(np.sum(regs[lvl] * DB4_DEC_HI))
+                        phases[lvl] = 0
+                        band_name = f"D{lvl + 1}"
+                        if band_name in coeffs:
+                            coeffs[band_name].append(d)
+                        if lvl == 4 and "A5" in coeffs:
+                            coeffs["A5"].append(a)
+                        inp = a
+                    else:
+                        phases[lvl] = 1
+                        break
+            base = ch * len(retained_bands) * 2
+            for b_i, b in enumerate(retained_bands):
+                e, ll = extract_subband_features(np.asarray(coeffs[b], dtype=np.float64))
+                out[w_idx, base + b_i * 2] = e
+                out[w_idx, base + b_i * 2 + 1] = ll
+    return out
 
 def generate_window_slices(
     num_samples: int,

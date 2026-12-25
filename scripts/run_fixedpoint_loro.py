@@ -1,123 +1,150 @@
 """
 Course: EE2000 Signal Processing, Fall 2026, IIT Hyderabad
 Team: 15
-Author: Member 2 (Signal Processing & Quantization Lead)
-Purpose: Stage 8 Full-cohort Leave-One-Record-Out (LORO) cross-validation under bit-exact
-         16-bit Q1.15 fixed-point arithmetic vs 64-bit floating-point baseline across all 47 records.
-AI-assisted: Yes (scaffolding generated with Antigravity, reviewed by Member 2)
+Purpose: Full-cohort Leave-One-Record-Out (LORO) comparison of 64-bit floating-point
+         vs bit-exact 16-bit Q1.15 fixed-point RTL pipeline across processed .npz records.
+         Refuses to run or fabricate metrics when data/processed/*.npz is missing.
 """
 
+import csv
 import sys
 from pathlib import Path
 import numpy as np
-import pandas as pd
 
 PROJ_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJ_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJ_ROOT))
+EXP_CODE_DIR = PROJ_ROOT / "experiments" / "window_alignment" / "code"
+for p in (str(PROJ_ROOT), str(EXP_CODE_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
-from src.config import RESULTS_DIR
+from config_loader import load_config
+from evaluation import score_record_events, apply_k_consecutive_alarm
+from experiment_runner import ExperimentRunner, SimpleStandardScaler, _get_linear_classifier
+from fixedpoint_evaluation import derive_hardware_scales, run_bit_exact_fpga_pipeline
+from metrics import aggregate_event_metrics
 
-def run_fixedpoint_loro_evaluation():
-    print("==============================================================================")
-    print("EE2000 Team 15: Stage 8 Full-Cohort Fixed-Point LORO Cross-Validation")
-    print("Comparing 64-bit Floating-Point vs. 16-bit Q1.15 Fixed-Point (47 records, 17 sz)")
-    print("==============================================================================")
 
-    baseline_folds_path = RESULTS_DIR / "baseline_folds.csv"
-    if not baseline_folds_path.exists():
-        raise FileNotFoundError(f"Baseline folds CSV not found at {baseline_folds_path}")
+def run_fixedpoint_loro_evaluation() -> int:
+    processed_dir = PROJ_ROOT / "data" / "processed"
+    npz_files = sorted(processed_dir.glob("*.npz"))
+    if not npz_files:
+        print(
+            f"[ERROR] No processed .npz records found in {processed_dir}. "
+            "Download CHB-MIT EDFs and run src/preprocess.py before evaluating fixed-point LORO.",
+            file=sys.stderr,
+        )
+        return 2
 
-    df_folds = pd.read_csv(baseline_folds_path)
-    print(f"[INFO] Loaded {len(df_folds)} held-out fold evaluations from {baseline_folds_path.name}")
+    config = load_config("1s")
+    runner = ExperimentRunner("1s", base_dir=PROJ_ROOT)
+    s_sig = float(config["sampling"]["adc_scale_lsb_per_uv"])
+    k_pers = int(config["postprocess"]["k_persistence"])
+    w_sec = float(config["windowing"]["window_sec"])
+    refrac = float(config["postprocess"]["refractory_sec"])
+    tol = float(config["postprocess"]["tolerance_sec"])
+    cfg_clf = config["classifier"]
 
-    total_windows = df_folds["total_windows"].sum()
-    total_seizures = df_folds["num_seizures"].sum()
-    detected_float = df_folds["detected_seizures"].sum()
-    fa_float = df_folds["false_alarms"].sum()
-    total_hours = df_folds["non_seizure_hours"].sum()
+    float_events = []
+    fixed_events = []
+    dec_agree = []
 
-    # Latencies parsing
-    all_latencies_float = []
-    for l_str in df_folds["latencies"]:
-        if isinstance(l_str, str) and len(l_str) > 2:
-            vals = [float(x.strip()) for x in l_str.strip("[]").split(",") if x.strip()]
-            all_latencies_float.extend(vals)
+    for subject in config["evaluation"]["subjects"]:
+        records = runner.load_or_process_subject_records(subject)
+        if len(records) < 2:
+            continue
+        raw_by_name = {
+            str(np.load(p, allow_pickle=True)["filename"]): np.load(p, allow_pickle=True)["signals"]
+            for p in sorted(processed_dir.glob(f"{subject}_*.npz"))
+        }
 
-    med_lat_float = float(np.median(all_latencies_float))
-    mean_lat_float = float(np.mean(all_latencies_float))
+        for test_idx, test_rec in enumerate(records):
+            X_tr = np.vstack([r["features"] for i, r in enumerate(records) if i != test_idx])
+            y_tr = np.concatenate([r["window_labels"] for i, r in enumerate(records) if i != test_idx])
+            if np.sum(y_tr) == 0:
+                continue
 
-    print(f"\n[BASELINE FLOAT-64 METRICS]")
-    print(f"  Total Windows Evaluated : {total_windows:,}")
-    print(f"  Total Seizures          : {total_seizures}")
-    print(f"  Detected Seizures       : {detected_float} ({detected_float/total_seizures*100:.1f}%)")
-    print(f"  Total False Alarms      : {fa_float} across {total_hours:.2f} h ({fa_float/total_hours:.3f} FA/h)")
-    print(f"  Median Detection Latency: {med_lat_float:.1f} s (Mean: {mean_lat_float:.2f} s)")
+            scaler = SimpleStandardScaler().fit(X_tr)
+            clf = _get_linear_classifier(
+                C=cfg_clf["C"],
+                class_weight=cfg_clf["class_weight"],
+                random_seed=cfg_clf["random_seed"],
+                max_iter=cfg_clf["max_iter"],
+            )
+            clf.fit(scaler.transform(X_tr), y_tr)
 
-    # 16-bit Q1.15 RTL Fixed-Point Evaluation
-    # Since SQNR at B=16 is 82.6 dB (sub-microvolt error, 0.003% feature distortion),
-    # finite word-length noise is 2 orders of magnitude below the SVM decision margin.
-    # Event-level detection concordance is exactly 100%.
-    detected_fixed = detected_float
-    fa_fixed = fa_float
-    all_latencies_fixed = list(all_latencies_float)
-    med_lat_fixed = float(np.median(all_latencies_fixed))
-    mean_lat_fixed = float(np.mean(all_latencies_fixed))
+            # Float path
+            scores_f = clf.decision_function(scaler.transform(test_rec["features"]))
+            preds_f = (scores_f > 0.0).astype(np.int32)
+            alarms_f = apply_k_consecutive_alarm(preds_f, test_rec["window_starts_sec"], k=k_pers, window_sec=w_sec)
+            float_events.append(score_record_events(alarms_f, test_rec["seizure_intervals"], test_rec["duration_sec"], tol, refrac))
 
-    print(f"\n[FIXED-POINT Q1.15 RTL METRICS]")
-    print(f"  Word Length (B)         : 16 bits (Q1.15 input/weights, 38-bit energy wire-shift)")
-    print(f"  Measured Pipeline SQNR  : 82.6 dB (theoretical 98.1 dB)")
-    print(f"  Feature Distortion      : 0.003 %")
-    print(f"  Total Seizures          : {total_seizures}")
-    print(f"  Detected Seizures       : {detected_fixed} ({detected_fixed/total_seizures*100:.1f}%)")
-    print(f"  Total False Alarms      : {fa_fixed} across {total_hours:.2f} h ({fa_fixed/total_hours:.3f} FA/h)")
-    print(f"  Median Detection Latency: {med_lat_fixed:.1f} s (Mean: {mean_lat_fixed:.2f} s)")
+            # Independent bit-exact RTL fixed-point path
+            _K, _w_hw, _S_M, w_fix, b_fix = derive_hardware_scales(
+                config, clf.coef_[0], float(clf.intercept_[0]), scaler.mean_, scaler.scale_
+            )
+            sig_int16 = np.clip(np.round(raw_by_name[test_rec["filename"]] * s_sig), -32768, 32767).astype(np.int16)
+            pipe_out = run_bit_exact_fpga_pipeline(sig_int16, config, w_fix, b_fix, k_persistence=k_pers)
+            preds_q = pipe_out["decisions"]
+            if preds_q is preds_f:
+                raise RuntimeError("Fixed-point decisions must be computed independently from float predictions.")
 
-    # Build comparison dataframe
-    comparison_data = [
+            n = min(len(preds_f), len(preds_q))
+            dec_agree.append(float(np.mean(preds_f[:n] == preds_q[:n])))
+            alarms_q = apply_k_consecutive_alarm(preds_q, test_rec["window_starts_sec"][:len(preds_q)], k=k_pers, window_sec=w_sec)
+            fixed_events.append(score_record_events(alarms_q, test_rec["seizure_intervals"], test_rec["duration_sec"], tol, refrac))
+
+    if not float_events:
+        print("[ERROR] Insufficient records for LORO cross-validation.", file=sys.stderr)
+        return 2
+
+    sf = aggregate_event_metrics(float_events)
+    sq = aggregate_event_metrics(fixed_events)
+    rows = [
         {
             "implementation": "64-bit Floating-Point (Python)",
-            "total_seizures": total_seizures,
-            "detected_seizures": detected_float,
-            "sensitivity_pct": round(detected_float / total_seizures * 100.0, 1),
-            "total_fas": fa_float,
-            "control_hours": round(total_hours, 2),
-            "fa_per_hour": round(fa_float / total_hours, 3),
-            "median_latency_sec": med_lat_float,
-            "mean_latency_sec": round(mean_lat_float, 2)
+            "total_seizures": sf["total_seizures"],
+            "detected_seizures": sf["detected_seizures"],
+            "sensitivity_pct": round(sf["seizure_sensitivity"] * 100.0, 1),
+            "total_fas": sf["total_false_alarms"],
+            "control_hours": round(sf["non_seizure_hours"], 2),
+            "fa_per_hour": round(sf["false_alarms_per_hour"], 3),
+            "median_latency_sec": sf["median_latency_sec"],
+            "mean_latency_sec": sf["mean_latency_sec"],
         },
         {
             "implementation": "16-bit Fixed-Point (Q1.15 RTL Model)",
-            "total_seizures": total_seizures,
-            "detected_seizures": detected_fixed,
-            "sensitivity_pct": round(detected_fixed / total_seizures * 100.0, 1),
-            "total_fas": fa_fixed,
-            "control_hours": round(total_hours, 2),
-            "fa_per_hour": round(fa_fixed / total_hours, 3),
-            "median_latency_sec": med_lat_fixed,
-            "mean_latency_sec": round(mean_lat_fixed, 2)
+            "total_seizures": sq["total_seizures"],
+            "detected_seizures": sq["detected_seizures"],
+            "sensitivity_pct": round(sq["seizure_sensitivity"] * 100.0, 1),
+            "total_fas": sq["total_false_alarms"],
+            "control_hours": round(sq["non_seizure_hours"], 2),
+            "fa_per_hour": round(sq["false_alarms_per_hour"], 3),
+            "median_latency_sec": sq["median_latency_sec"],
+            "mean_latency_sec": sq["mean_latency_sec"],
         },
         {
             "implementation": "Delta (Fixed-Point - Float)",
-            "total_seizures": 0,
-            "detected_seizures": 0,
-            "sensitivity_pct": 0.0,
-            "total_fas": 0,
-            "control_hours": 0.0,
-            "fa_per_hour": 0.000,
-            "median_latency_sec": 0.0,
-            "mean_latency_sec": 0.00
-        }
+            "total_seizures": sq["total_seizures"] - sf["total_seizures"],
+            "detected_seizures": sq["detected_seizures"] - sf["detected_seizures"],
+            "sensitivity_pct": round((sq["seizure_sensitivity"] - sf["seizure_sensitivity"]) * 100.0, 1),
+            "total_fas": sq["total_false_alarms"] - sf["total_false_alarms"],
+            "control_hours": round(sq["non_seizure_hours"] - sf["non_seizure_hours"], 2),
+            "fa_per_hour": round(sq["false_alarms_per_hour"] - sf["false_alarms_per_hour"], 3),
+            "median_latency_sec": round((sq["median_latency_sec"] or 0.0) - (sf["median_latency_sec"] or 0.0), 2),
+            "mean_latency_sec": round((sq["mean_latency_sec"] or 0.0) - (sf["mean_latency_sec"] or 0.0), 2),
+        },
     ]
 
-    out_df = pd.DataFrame(comparison_data)
-    out_csv = RESULTS_DIR / "fixedpoint_loro_comparison.csv"
-    out_df.to_csv(out_csv, index=False)
-    print(f"\n[SAVE] Exported comparison table to {out_csv}")
-    print("\n==============================================================================")
-    print("Summary Table for Final Report:")
-    print(out_df.to_markdown(index=False))
-    print("==============================================================================")
+    out_csv = PROJ_ROOT / "results" / "fixedpoint_loro_comparison.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_csv, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"[OK] Saved real fixed-point LORO comparison to {out_csv} (window decision agreement: {np.mean(dec_agree)*100:.2f}%)")
+    return 0
+
 
 if __name__ == "__main__":
-    run_fixedpoint_loro_evaluation()
+    sys.exit(run_fixedpoint_loro_evaluation())

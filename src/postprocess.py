@@ -28,6 +28,8 @@ def apply_k_consecutive_alarm(
 ) -> list:
     """
     Asserts an alarm after k consecutive positive window predictions.
+    Note: Fires once per positive run (== k) for the historical 2s baseline;
+    FPGA rtl/alarm_logic.v re-triggers every 30s if still positive (>= k).
     The alarm timestamp is defined as the end of the k-th consecutive positive window.
     Returns: list of alarm timestamps in seconds.
     """
