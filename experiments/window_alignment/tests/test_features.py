@@ -71,5 +71,46 @@ class TestFeatures(unittest.TestCase):
         # Non-negative energy and line-length
         self.assertTrue(np.all(feats >= 0.0))
 
+    def test_causal_stream_dwt_continuity_across_windows(self):
+        """Causal streaming DWT must carry filter state across window boundaries (matching RTL)."""
+        from feature_pipeline import compute_dwt_5levels_causal_stream, DB4_DEC_LO, DB4_DEC_HI
+        rng = np.random.default_rng(7)
+        sig = rng.normal(0.0, 50.0, size=(22, 512)).astype(np.float64)
+        feats_stream = compute_dwt_5levels_causal_stream(sig, window_samples=256, hop_samples=256)
+        self.assertEqual(feats_stream.shape, (2, 176))
+
+        # Verify Window 1 ch0 D5/A5 energy matches continuous causal filter bank (no wrap-around)
+        regs = [np.zeros(8, dtype=np.float64) for _ in range(5)]
+        phases = [0] * 5
+        w1 = {"D3": [], "D4": [], "D5": [], "A5": []}
+        for n in range(512):
+            inp = float(sig[0, n])
+            for lvl in range(5):
+                regs[lvl][1:] = regs[lvl][:-1]
+                regs[lvl][0] = inp
+                if phases[lvl] == 1:
+                    a = float(np.sum(regs[lvl] * DB4_DEC_LO))
+                    d = float(np.sum(regs[lvl] * DB4_DEC_HI))
+                    phases[lvl] = 0
+                    if n >= 256:
+                        if f"D{lvl+1}" in w1:
+                            w1[f"D{lvl+1}"].append(d)
+                        if lvl == 4:
+                            w1["A5"].append(a)
+                    inp = a
+                else:
+                    phases[lvl] = 1
+                    break
+        # ch0: D3(E,LL)=[0,1], D4=[2,3], D5=[4,5], A5=[6,7]
+        self.assertAlmostEqual(float(feats_stream[1, 4]), float(np.mean(np.square(w1["D5"]))), places=3)
+        self.assertAlmostEqual(float(feats_stream[1, 6]), float(np.mean(np.square(w1["A5"]))), places=3)
+
+    def test_causal_stream_rejects_overlap_even_on_short_signal(self):
+        """Invalid hop_samples must raise ValueError even when num_samples < window_samples."""
+        from feature_pipeline import compute_dwt_5levels_causal_stream
+        short_sig = np.zeros((22, 100), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            compute_dwt_5levels_causal_stream(short_sig, window_samples=256, hop_samples=128)
+
 if __name__ == "__main__":
     unittest.main()

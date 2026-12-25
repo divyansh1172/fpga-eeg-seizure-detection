@@ -32,6 +32,7 @@ module tb_feature_accumulator;
     reg [1:0]                    subband_id;
     reg signed [DATA_WIDTH-1:0]  coeff_in;
     reg                          window_sync;
+    reg                          reset_state_sig;
 
     wire                         feat_stream_start;
     wire                         feat_stream_valid;
@@ -49,7 +50,7 @@ module tb_feature_accumulator;
     ) uut (
         .clk(clk),
         .rst_n(rst_n),
-        .reset_state(1'b0),
+        .reset_state(reset_state_sig),
         .coeff_valid(coeff_valid),
         .channel_id(channel_id),
         .subband_id(subband_id),
@@ -78,10 +79,14 @@ module tb_feature_accumulator;
     integer max_feat_err = 0;
     integer current_window = 0;
     integer stream_received_count = 0;
+    integer all_stream_count = 0;
     integer expected_base_idx = 0;
 
     // Monitor output streaming to verify against golden features
     always @(posedge clk) begin
+        if (rst_n && feat_stream_valid) begin
+            all_stream_count = all_stream_count + 1;
+        end
         if (rst_n && feat_stream_valid && check_golden_features) begin
             begin : check_feat
                 reg signed [15:0] exp_val;
@@ -111,6 +116,24 @@ module tb_feature_accumulator;
                 end
             end
             stream_received_count = stream_received_count + 1;
+        end
+    end
+
+    // Bounds monitor: ensure neither bank write nor stream read ever accesses index >= 88
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if ((uut.we_b0_e || uut.we_b0_ll || uut.we_b0_pc || uut.we_b0_hp) && (uut.waddr_b0 >= 7'd88)) begin
+                $display("OOB WRITE Bank 0 at feat_index=%0d: waddr_b0=%0d!", feat_index, uut.waddr_b0);
+                failed_tests = failed_tests + 1;
+            end
+            if ((uut.we_b1_e || uut.we_b1_ll || uut.we_b1_pc || uut.we_b1_hp) && (uut.waddr_b1 >= 7'd88)) begin
+                $display("OOB WRITE Bank 1 at feat_index=%0d: waddr_b1=%0d!", feat_index, uut.waddr_b1);
+                failed_tests = failed_tests + 1;
+            end
+            if ((uut.stream_state == 2'b01 || uut.stream_state == 2'b10) && (uut.stream_read_addr >= 7'd88)) begin
+                $display("OOB READ stream_read_addr=%0d at feat_index=%0d!", uut.stream_read_addr, feat_index);
+                failed_tests = failed_tests + 1;
+            end
         end
     end
 
@@ -180,6 +203,7 @@ module tb_feature_accumulator;
         subband_id            = 0;
         coeff_in              = 0;
         window_sync           = 0;
+        reset_state_sig       = 0;
         check_golden_features = 0;
 
         $display("================================================================================");
@@ -289,6 +313,82 @@ module tb_feature_accumulator;
         @(posedge clk);
 
         $display("[PASS] Boundary race handled cleanly with double-buffering: zero hang, zero collision!");
+
+        // =====================================================================
+        // Test 3: Synchronous reset_state clears dirty banks completely
+        // =====================================================================
+        $display("\n[TEST 3] Testing reset_state clears dirty banks...");
+        @(posedge clk);
+        coeff_valid <= 1'b1; channel_id <= 5'd0; subband_id <= 2'd0; coeff_in <= 16'sd12345;
+        @(posedge clk);
+        coeff_valid <= 1'b0;
+        repeat (5) @(posedge clk);
+        @(posedge clk);
+        reset_state_sig <= 1'b1;
+        @(posedge clk);
+        reset_state_sig <= 1'b0;
+        repeat (95) @(posedge clk);
+
+        stream_received_count = 0;
+        @(posedge clk); window_sync <= 1'b1;
+        @(posedge clk); window_sync <= 1'b0;
+        begin : check_cleared
+            integer nonzero_cleared;
+            nonzero_cleared = 0;
+            while (!feat_ready) begin
+                @(posedge clk);
+                if (feat_stream_valid && feat_data !== 19'sd0) begin
+                    $display("ERROR: reset_state did not clear feat[%0d]=%0d!", feat_index, feat_data);
+                    nonzero_cleared = nonzero_cleared + 1;
+                    failed_tests = failed_tests + 1;
+                end
+            end
+            if (nonzero_cleared == 0)
+                $display("[PASS] reset_state cleared all 176 features to 0!");
+        end
+
+        // =====================================================================
+        // Test 4: Second window_sync during active stream is deferred (never aborts stream)
+        // =====================================================================
+        $display("\n[TEST 4] Testing rapid second window_sync during active stream...");
+        all_stream_count = 0;
+        @(posedge clk); window_sync <= 1'b1;
+        @(posedge clk); window_sync <= 1'b0;
+        repeat (10) @(posedge clk);
+        @(posedge clk); window_sync <= 1'b1; // Mid-stream! Must wait until S_IDLE
+        @(posedge clk); window_sync <= 1'b0;
+        wait (feat_ready == 1'b1);
+        repeat (2) @(posedge clk);
+        if (all_stream_count == 176) begin
+            $display("[PASS] First stream completed all 176 features despite mid-stream window_sync!");
+        end else begin
+            $display("[FAIL] Mid-stream window_sync aborted active stream: got %0d/176 features!", all_stream_count);
+            failed_tests = failed_tests + 1;
+        end
+        // Drain the deferred second stream
+        all_stream_count = 0;
+        wait (feat_ready == 1'b1);
+        repeat (2) @(posedge clk);
+        if (all_stream_count == 176) begin
+            $display("[PASS] Deferred second stream completed all 176 features!");
+        end else begin
+            $display("[FAIL] Deferred second stream produced %0d/176 features!", all_stream_count);
+            failed_tests = failed_tests + 1;
+        end
+
+        // Also test saturation on oversized multi-second LL and Energy accumulators (no wrap)
+        if (uut.normalize_feature(7'd0, 1'b1, 38'd0, 26'd33554432) !== 19'sd32767) begin
+            $display("[FAIL] Oversized LL accumulator wrapped instead of saturating to 32767!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Oversized LL accumulator saturates cleanly to 32767!");
+        end
+        if (uut.normalize_feature(7'd4, 1'b0, 38'd137438953472, 26'd0) !== 19'sd32767) begin
+            $display("[FAIL] Oversized Energy accumulator wrapped instead of saturating to 32767!");
+            failed_tests = failed_tests + 1;
+        end else begin
+            $display("[PASS] Oversized Energy accumulator saturates cleanly to 32767!");
+        end
 
         // =====================================================================
         // Summary

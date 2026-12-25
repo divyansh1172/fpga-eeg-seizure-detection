@@ -57,7 +57,9 @@ module tb_top_seizure_detector;
         .NUM_CHANNELS(NUM_CHANNELS),
         .DATA_WIDTH(16),
         .NUM_SUBBANDS(4),
-        .TOTAL_FEATS(TOTAL_FEATS)
+        .TOTAL_FEATS(TOTAL_FEATS),
+        .WEIGHTS_FILE("rtl/weights.mem"),
+        .BIAS_FILE("rtl/bias.mem")
     ) dut (
         .clk(clk),
         .rst(rst),
@@ -102,6 +104,42 @@ module tb_top_seizure_detector;
             // Stop bit (1)
             uart_rxd <= 1'b1;
             #(BIT_PERIOD);
+        end
+    endtask
+
+    // UART TX telemetry capture task (8N1 LSB-first with timeout)
+    task expect_uart_tx_byte;
+        input [7:0] expected;
+        integer b_i;
+        integer timeout_cnt;
+        reg [7:0] rx_byte;
+        begin
+            rx_byte = 8'd0;
+            timeout_cnt = 0;
+            while (uart_txd !== 1'b0 && timeout_cnt < 50000) begin
+                @(posedge clk);
+                timeout_cnt = timeout_cnt + 1;
+            end
+            if (uart_txd !== 1'b0) begin
+                $display("[FAIL] Timed out waiting for UART TX start bit!");
+                failed_tests = failed_tests + 1;
+            end else begin
+                // Sample at center of each data bit (1.5 bit periods after start edge)
+                #(BIT_PERIOD + BIT_PERIOD / 2);
+                for (b_i = 0; b_i < 8; b_i = b_i + 1) begin
+                    rx_byte[b_i] = uart_txd;
+                    #(BIT_PERIOD);
+                end
+                if (uart_txd !== 1'b1) begin
+                    $display("[FAIL] UART TX stop bit missing (got %b)!", uart_txd);
+                    failed_tests = failed_tests + 1;
+                end else if (rx_byte !== expected) begin
+                    $display("[FAIL] UART TX byte mismatch: got 0x%02X, expected 0x%02X!", rx_byte, expected);
+                    failed_tests = failed_tests + 1;
+                end else begin
+                    $display("[PASS] UART TX telemetry byte verified: 0x%02X!", rx_byte);
+                end
+            end
         end
     endtask
 
@@ -156,19 +194,19 @@ module tb_top_seizure_detector;
 
         $display("  [SVM DONE] Window 0 Score: %d | Decision: %b", dut.svm_score, dut.svm_decision);
 
-        // Verify window 0 decision is 0 (Background)
-        if (dut.svm_decision == 1'b0) begin
-            $display("[PASS] Window 0 correctly classified as Non-Seizure (Score < 0)!");
+        // Verify window 0 matches exact golden chb03_candidate_1s score and decision
+        if (dut.svm_decision == 1'b0 && dut.svm_score === -40'sd1757384) begin
+            $display("[PASS] Window 0 matches golden chb03_candidate_1s (-1757384, Non-Seizure)!");
         end else begin
-            $display("[FAIL] Window 0 misclassified as seizure!");
+            $display("[FAIL] Window 0 mismatch: got score=%0d dec=%b (exp -1757384, 0)", dut.svm_score, dut.svm_decision);
             failed_tests = failed_tests + 1;
         end
 
-        // Verify RGB0 is Solid Green (streaming_ok) and NOT flashing red
-        if (rgb0_g == 1'b1 && rgb0_r == 1'b0) begin
-            $display("[PASS] Status LED RGB0 is Solid Green (Streaming Active & Normal).");
+        // Verify RGB0 is Solid Green (streaming_ok), not flashing red, and no DWT overflow
+        if (rgb0_g == 1'b1 && rgb0_r == 1'b0 && led[12] === 1'b0) begin
+            $display("[PASS] Status LED RGB0 is Solid Green (Streaming Active & Normal, no DWT overflow).");
         end else begin
-            $display("[FAIL] Status LED RGB0 state unexpected: g=%b, r=%b", rgb0_g, rgb0_r);
+            $display("[FAIL] Status LED state unexpected: g=%b, r=%b, ovf=%b", rgb0_g, rgb0_r, led[12]);
             failed_tests = failed_tests + 1;
         end
 
@@ -183,25 +221,35 @@ module tb_top_seizure_detector;
             reg signed [15:0] sz_sample;
             for (s_i = 0; s_i < 256; s_i = s_i + 1) begin
                 for (ch_k = 0; ch_k < 22; ch_k = ch_k + 1) begin
-                    // 3.5 Hz rhythmic high-amplitude ictal discharge
+                    // 8 Hz rhythmic high-amplitude ictal discharge (256 Hz / 32 samples)
                     sz_sample = (s_i % 32 < 16) ? 16'sd3000 : -16'sd3000;
                     send_sample_frame(ch_k[7:0], sz_sample);
                 end
             end
         end
 
-        $display("  -> Seizure window stream complete. Waiting for classifier...");
-        wait (dut.svm_done == 1'b1);
-        @(posedge clk);
-
-        $display("  [SVM DONE] Window 1 Score: %d | Decision: %b", dut.svm_score, dut.svm_decision);
+        $display("  -> Seizure window stream complete. Waiting for classifier & TX telemetry...");
+        fork
+            begin
+                wait (dut.svm_done == 1'b1);
+                @(posedge clk);
+                $display("  [SVM DONE] Window 1 Score: %d | Decision: %b", dut.svm_score, dut.svm_decision);
+                if (dut.svm_decision !== 1'b1 || dut.svm_score !== 40'sd7661913) begin
+                    $display("[FAIL] Window 1 mismatch: got score=%0d dec=%b (exp 7661913, 1)", dut.svm_score, dut.svm_decision);
+                    failed_tests = failed_tests + 1;
+                end else begin
+                    $display("[PASS] Window 1 matches golden chb03_candidate_1s (+7661913, Seizure)!");
+                end
+            end
+            expect_uart_tx_byte(8'hA5);
+        join
 
         // Wait for alarm logic to latch
         repeat (10) @(posedge clk);
 
         if (dut.seizure_alarm_latched == 1'b1) begin
             $display("[PASS] Seizure alarm latched successfully!");
-            $display("  Alarm Count: %0d | Detection Timestamp: %0d s", dut.alarm_counter, dut.latched_latency);
+            $display("  Alarm Count: %0d | Detection Timestamp: %0d s", dut.alarm_counter, dut.alarm_timestamp);
         end else begin
             $display("[FAIL] Seizure alarm was not asserted!");
             failed_tests = failed_tests + 1;

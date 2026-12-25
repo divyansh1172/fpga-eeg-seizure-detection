@@ -4,6 +4,7 @@ Unit Test: Window generation, hop calculations, boundary enforcement, and label 
 """
 
 import unittest
+import typing
 import numpy as np
 from pathlib import Path
 import sys
@@ -94,6 +95,22 @@ class TestWindowing(unittest.TestCase):
         )
         self.assertEqual(len(starts_samp), 0)
         self.assertEqual(len(labels), 0)
+
+    def test_type_hints_resolve(self):
+        """Annotations must resolve cleanly on Python 3.10-3.15 (catches missing Optional import)."""
+        hints = typing.get_type_hints(generate_window_slices)
+        self.assertIn("seizure_intervals", hints)
+
+    def test_train_save_model_default_false(self):
+        """ablate.py must not overwrite saved baseline fold-0 models via default save behavior."""
+        import ast
+        tree = ast.parse((PROJ_ROOT / "src" / "train.py").read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_loro_training_for_subject")
+        arg_names = [a.arg for a in fn.args.args]
+        defaults = dict(zip(arg_names[-len(fn.args.defaults):], fn.args.defaults))
+        self.assertIn("save_model", defaults)
+        self.assertIsInstance(defaults["save_model"], ast.Constant)
+        self.assertIs(defaults["save_model"].value, False)
 
 if __name__ == "__main__":
     unittest.main()

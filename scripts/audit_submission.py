@@ -95,8 +95,8 @@ def audit():
     shoeb_csv = PROJ_ROOT / "results" / "shoeb_replication.csv"
     if shoeb_csv.exists():
         df_shoeb = pd.read_csv(shoeb_csv)
-        s_sens = df_shoeb["sensitivity"].mean() * 100
-        s_fa = df_shoeb["fa_per_hour"].mean()
+        s_sens = (df_shoeb["detected_seizures"].sum() / df_shoeb["total_seizures"].sum()) * 100
+        s_fa = df_shoeb["false_alarms"].sum() / df_shoeb["non_seizure_hours"].sum()
         print(f"[OK] Raw Shoeb CSV: {s_sens:.1f}%, {s_fa:.3f} FA/h")
         if "88.2\\%" not in tex_content or "0.307" not in tex_content:
             warnings.append("Shoeb replication metrics mismatch between CSV and mtr-15.tex!")

@@ -13,7 +13,7 @@ from src.data_io import evaluate_subject_rules, build_manifest
 from src.config import DATA_DIR, MANIFEST_PATH
 
 def main():
-    summaries_dir = PROJ_ROOT
+    summaries_dir = DATA_DIR
     print("Evaluating subject selection rule across CHB-MIT...")
     rules_res, selected = evaluate_subject_rules(summaries_dir)
 

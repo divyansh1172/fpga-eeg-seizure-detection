@@ -58,7 +58,7 @@ CHANNELS_23_RAW = [
 ACTIVE_CHANNELS = CHANNELS_22
 NUM_CHANNELS = len(ACTIVE_CHANNELS)
 
-# Windowing and Hop
+# Windowing and Hop (HISTORICAL 2s mid-term baseline; FPGA-aligned 1s causal config lives in experiments/window_alignment/)
 WINDOW_SEC = 2.0
 HOP_SEC = 1.0
 WINDOW_SAMPLES = int(WINDOW_SEC * FS)  # 512

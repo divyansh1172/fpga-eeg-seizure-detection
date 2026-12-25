@@ -52,7 +52,8 @@ def run_loro_training_for_subject(
     bands: list = BASELINE_BANDS,
     feature_set: str = "all",
     k: int = K_CONSECUTIVE,
-    c_val: float = SVM_C
+    c_val: float = SVM_C,
+    save_model: bool = False
 ):
     """
     Executes Leave-One-Record-Out (LORO) cross-validation for a single subject:
@@ -166,8 +167,8 @@ def run_loro_training_for_subject(
             "latencies": str(event_score["latencies"])
         })
 
-        # Save model for fold 0 to use in S7 fixed-point model
-        if test_idx == 0:
+        # Save fold-0 model only when explicitly requested (prevents ablate.py overwriting baseline)
+        if save_model and test_idx == 0:
             with open(models_dir / f"{subject}_fold0_model.pkl", "wb") as mf:
                 pickle.dump({"clf": clf, "scaler": scaler}, mf)
 
@@ -191,7 +192,7 @@ def main():
     all_summary_rows = []
 
     for sub in SUBJECTS:
-        f_rows, s_metric = run_loro_training_for_subject(sub)
+        f_rows, s_metric = run_loro_training_for_subject(sub, save_model=True)
         all_fold_rows.extend(f_rows)
         if s_metric:
             all_summary_rows.append(s_metric)

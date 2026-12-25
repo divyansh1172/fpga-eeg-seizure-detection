@@ -22,8 +22,10 @@ except ImportError:
     SERIAL_AVAILABLE = False
 
 SYNC_BYTE = 0xAA
+ALARM_BYTE = 0xA5
 NUM_CHANNELS = 22
 FS = 256.0
+# shortcut: 230,400 baud takes 3.819 ms per 88-byte frame (2.2% margin at 256 Hz); raise to 460800 if host jitter drops frames
 FRAME_PERIOD_SEC = 1.0 / FS  # ~3.906 ms per 22-channel sample frame
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -90,17 +92,16 @@ def stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_m
     ser = None
     if not mock_mode:
         if not SERIAL_AVAILABLE:
-            print("[WARN] pyserial is not installed! Run 'pip install pyserial'. Switching to MOCK mode.\n")
-            mock_mode = True
-        else:
-            try:
-                ser = serial.Serial(port=port_name, baudrate=baud_rate, bytesize=8, parity='N', stopbits=1, timeout=0.01)
-                ser.reset_input_buffer()
-                ser.reset_output_buffer()
-                print("[OK] Serial connection established!")
-            except Exception as e:
-                print(f"[WARN] Could not open {port_name} ({e}). Switching to MOCK mode.\n")
-                mock_mode = True
+            print("[ERROR] pyserial is not installed! Run 'pip install pyserial' or pass --mock explicitly.", file=sys.stderr)
+            return False
+        try:
+            ser = serial.Serial(port=port_name, baudrate=baud_rate, bytesize=8, parity='N', stopbits=1, timeout=0.01)
+            ser.reset_input_buffer()
+            ser.reset_output_buffer()
+            print("[OK] Serial connection established!")
+        except Exception as e:
+            print(f"[ERROR] Could not open {port_name} ({e}). Pass --mock explicitly for offline testing.", file=sys.stderr)
+            return False
 
     print(f"[STREAM] Streaming {total_frames} frames ({duration_sec:.1f} s) across {num_channels} channels at {FS:.0f} Hz...")
     print(f"  Phase 1 (t =  0.0 s -> {onset_sec:5.1f} s) : Normal Baseline EEG (SVM Score < 0)")
@@ -131,7 +132,7 @@ def stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_m
                 if ser.in_waiting:
                     rx = ser.read(ser.in_waiting)
                     for b in rx:
-                        if b in (0xA5, 0x5A, 0xEE, 0xFF) or b == ord('A'):
+                        if b == ALARM_BYTE:
                             if not alarm_triggered:
                                 alarm_triggered = True
                                 alarm_timestamp = current_time
@@ -170,15 +171,16 @@ def stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_m
     finally:
         if ser and ser.is_open:
             # Drain and wait up to 1.5s for FPGA pipeline to finish last window classification
-            t_drain = time.time() + 1.5
+            drain_start = time.time()
+            t_drain = drain_start + 1.5
             while time.time() < t_drain:
                 if ser.in_waiting:
                     rx = ser.read(ser.in_waiting)
                     for b in rx:
-                        if b in (0xA5, 0x5A, 0xEE, 0xFF) or b == ord('A'):
+                        if b == ALARM_BYTE:
                             if not alarm_triggered:
                                 alarm_triggered = True
-                                alarm_timestamp = duration_sec
+                                alarm_timestamp = duration_sec + (time.time() - drain_start)
                                 latency = alarm_timestamp - onset_sec
                                 print(f"\n******************************************************************************")
                                 print(f" >>> [SEIZURE ALARM ASSERTED BY FPGA HARDWARE!]")
@@ -201,6 +203,7 @@ def stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_m
         print(f"Detection Latency (tau) : {alarm_timestamp - onset_sec:.2f} s")
         print(f"Board Hardware State    : RGB0 RED | LED15 STROBING | 7-SEG LATCHED")
     print("==============================================================================")
+    return True
 
 def stream_hex_vector(port_name, baud_rate, hex_file_path, mock_mode=False):
     """Streams from a pre-compiled hex file (e.g. 2s test stimulus)."""
@@ -227,14 +230,15 @@ def stream_hex_vector(port_name, baud_rate, hex_file_path, mock_mode=False):
                 raw_u16 -= 65536
             data_int16[ch, f] = raw_u16
 
-    stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_mode)
+    return stream_eeg(port_name, baud_rate, data_int16, onset_sec, duration_sec, mock_mode)
 
 if __name__ == "__main__":
     args = parse_args()
 
     if args.hex:
-        stream_hex_vector(port_name=args.port, baud_rate=args.baud, hex_file_path=Path(args.hex), mock_mode=args.mock)
+        ok = stream_hex_vector(port_name=args.port, baud_rate=args.baud, hex_file_path=Path(args.hex), mock_mode=args.mock)
     else:
         # Default: generate high-fidelity physiological EEG stream with user-specified duration & onset
         data_int16, onset = generate_physiological_eeg(duration_sec=args.duration, seizure_onset_sec=args.onset)
-        stream_eeg(port_name=args.port, baud_rate=args.baud, data_int16=data_int16, onset_sec=onset, duration_sec=args.duration, mock_mode=args.mock)
+        ok = stream_eeg(port_name=args.port, baud_rate=args.baud, data_int16=data_int16, onset_sec=onset, duration_sec=args.duration, mock_mode=args.mock)
+    sys.exit(0 if ok else 1)

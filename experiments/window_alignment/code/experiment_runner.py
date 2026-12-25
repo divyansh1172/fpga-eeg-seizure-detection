@@ -73,76 +73,15 @@ class SimpleStandardScaler:
         return self.fit(X).transform(X)
 
 def _get_linear_classifier(C: float = 1.0, class_weight: str = "balanced", random_seed: int = 42, max_iter: int = 20000):
-    """
-    Returns LinearSVC classifier from scikit-learn if available,
-    or a fallback pure-NumPy Pegasos/SGD linear SVM solver.
-    """
-    try:
-        from sklearn.svm import LinearSVC
-        return LinearSVC(
-            C=C,
-            class_weight=class_weight,
-            random_state=random_seed,
-            max_iter=max_iter,
-            dual="auto"
-        )
-    except ImportError:
-        # Fallback pure-NumPy Linear SVM solver using Subgradient Descent (Pegasos)
-        class NumpyLinearSVM:
-            def __init__(self, C=1.0, max_iter=20000, random_state=42):
-                self.C = C
-                self.max_iter = max_iter
-                self.random_state = random_state
-                self.coef_ = None
-                self.intercept_ = None
-
-            def fit(self, X, y):
-                np.random.seed(self.random_state)
-                X = np.asarray(X, dtype=np.float64)
-                # Map labels to {-1, +1}
-                y_bin = np.where(np.asarray(y) == 1, 1.0, -1.0)
-                n_samples, n_features = X.shape
-                
-                # Class weights
-                n_pos = np.sum(y_bin == 1.0)
-                n_neg = np.sum(y_bin == -1.0)
-                w_pos = n_samples / (2.0 * max(1, n_pos))
-                w_neg = n_samples / (2.0 * max(1, n_neg))
-                sample_weights = np.where(y_bin == 1.0, w_pos, w_neg)
-                
-                # Subgradient descent
-                w = np.zeros(n_features, dtype=np.float64)
-                b = 0.0
-                lambda_param = 1.0 / (self.C * n_samples)
-                
-                lr0 = 0.01
-                for it in range(1, min(self.max_iter, 5000) + 1):
-                    lr = lr0 / np.sqrt(it)
-                    idx = np.random.randint(0, n_samples)
-                    xi = X[idx]
-                    yi = y_bin[idx]
-                    swi = sample_weights[idx]
-                    
-                    margin = yi * (np.dot(w, xi) + b)
-                    if margin < 1.0:
-                        w = (1.0 - lr * lambda_param) * w + lr * self.C * swi * yi * xi
-                        b = b + lr * self.C * swi * yi * 0.1
-                    else:
-                        w = (1.0 - lr * lambda_param) * w
-                        
-                self.coef_ = np.array([w], dtype=np.float64)
-                self.intercept_ = np.array([b], dtype=np.float64)
-                return self
-
-            def decision_function(self, X):
-                X = np.asarray(X, dtype=np.float64)
-                return np.dot(X, self.coef_[0]) + self.intercept_[0]
-
-            def predict(self, X):
-                scores = self.decision_function(X)
-                return np.where(scores > 0.0, 1, 0)
-
-        return NumpyLinearSVM(C=C, max_iter=max_iter, random_state=random_seed)
+    """Returns sklearn LinearSVC; fails loudly if scikit-learn is missing instead of running a different solver."""
+    from sklearn.svm import LinearSVC
+    return LinearSVC(
+        C=C,
+        class_weight=class_weight,
+        random_state=random_seed,
+        max_iter=max_iter,
+        dual="auto"
+    )
 
 class ExperimentRunner:
     """
@@ -209,10 +148,13 @@ class ExperimentRunner:
         
         records = []
         for npz_path in npz_files:
-            data = np.load(npz_path, allow_pickle=True)
-            raw_sig = data["signals"]
-            num_samples = raw_sig.shape[1]
-            sz_intervals = [tuple(x) for x in data["seizure_intervals"]]
+            with np.load(npz_path, allow_pickle=True) as data:
+                raw_sig = data["signals"]
+                num_samples = raw_sig.shape[1]
+                sz_intervals = [tuple(x) for x in data["seizure_intervals"]]
+                rec_subject = str(data.get("subject", subject))
+                rec_filename = str(data.get("filename", npz_path.stem))
+                rec_duration = float(data.get("duration_sec", num_samples / fs))
             
             # Apply causal bandpass
             filt_sig = apply_causal_bandpass(raw_sig, sos)
@@ -231,13 +173,13 @@ class ExperimentRunner:
             feats = self.extract_features_from_signals(filt_sig, starts_samp, window_samples)
             
             records.append({
-                "subject": str(data.get("subject", subject)),
-                "filename": str(data.get("filename", npz_path.stem)),
+                "subject": rec_subject,
+                "filename": rec_filename,
                 "features": feats,
                 "window_starts_sec": starts_sec,
                 "window_labels": labels,
                 "seizure_intervals": sz_intervals,
-                "duration_sec": float(data.get("duration_sec", num_samples / fs)),
+                "duration_sec": rec_duration,
                 "total_windows": len(labels),
                 "positive_windows": int(np.sum(labels))
             })

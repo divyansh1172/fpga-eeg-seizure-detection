@@ -72,7 +72,7 @@ def extract_window_features(
             elif feature_set == "linelength":
                 all_features.append(feats[1])
             elif feature_set == "log_energy":
-                all_features.append(np.log(feats[0] + 1e-8))
+                all_features.append(feats[2])
             else:  # 'all': E and LL
                 all_features.extend(feats[:2])
 

@@ -49,7 +49,7 @@ def compute_window_labels(num_samples: int, seizure_intervals: list) -> tuple:
         w_end_sec = (start_samp + WINDOW_SAMPLES) / FS
         w_dur = WINDOW_SEC
 
-        # Calculate max overlap with any seizure interval
+        # Calculate total overlap across seizure intervals
         max_overlap_sec = 0.0
         for sz_start, sz_end in seizure_intervals:
             overlap_start = max(w_start_sec, sz_start)

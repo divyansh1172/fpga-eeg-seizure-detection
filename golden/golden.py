@@ -26,7 +26,6 @@ Modes:
 import os
 import sys
 import argparse
-import pickle
 from pathlib import Path
 import numpy as np
 import scipy.signal as signal
@@ -35,6 +34,17 @@ PROJ_ROOT = Path(__file__).resolve().parent.parent
 GOLDEN_DIR = PROJ_ROOT / "golden"
 VECTORS_DIR = GOLDEN_DIR / "vectors"
 VECTORS_DIR.mkdir(parents=True, exist_ok=True)
+_EXP_CODE_DIR = PROJ_ROOT / "experiments" / "window_alignment" / "code"
+if str(_EXP_CODE_DIR) not in sys.path:
+    sys.path.insert(0, str(_EXP_CODE_DIR))
+
+from config_loader import load_config
+from fixedpoint_evaluation import (
+    load_svm_effective_params,
+    derive_scales_from_effective,
+    FixedChannelIIR,
+    FixedChannelDWT,
+)
 
 # ==============================================================================
 # 0. Global System Constants
@@ -114,78 +124,13 @@ IIR_S1_B = np.array([1048576, -2097152, 1048576], dtype=np.int64)
 IIR_S1_A = np.array([-2078976, 1030563], dtype=np.int64)
 
 # ==============================================================================
-# 2. Model Loading & Scale Derivation
+# 2. Model Loading & Scale Derivation (delegated to shared fixedpoint_evaluation)
 # ==============================================================================
-class Dummy:
-    def __init__(self, *args, **kwargs): pass
-    def __setstate__(self, state): self.__dict__.update(state)
-
-class SafeUnpickler(pickle.Unpickler):
-    def find_class(self, module, name):
-        if "sklearn" in module:
-            return Dummy
-        return super().find_class(module, name)
-
 def load_svm_model(subject: str = "chb01"):
-    """
-    Loads trained SVM weights and folds StandardScaler mean and scale:
-      w_eff = coef / scale
-      b_eff = intercept - sum(coef * mean / scale)
-    """
-    model_path = PROJ_ROOT / "results" / "models" / f"{subject}_fold0_model.pkl"
-    npy_w_path = GOLDEN_DIR / f"w_eff_{subject}.npy"
-    npy_b_path = GOLDEN_DIR / f"b_eff_{subject}.npy"
-
-    if npy_w_path.exists() and npy_b_path.exists():
-        w_eff = np.load(npy_w_path)
-        b_eff = float(np.load(npy_b_path)[0])
-        return w_eff, b_eff
-
-    if not model_path.exists():
-        raise FileNotFoundError(f"Neither {npy_w_path} nor {model_path} found!")
-
-    with open(model_path, "rb") as f:
-        m = SafeUnpickler(f).load()
-
-    coef = m["clf"].coef_[0]
-    intercept = m["clf"].intercept_[0]
-    mean = m["scaler"].mean_
-    scale = m["scaler"].scale_
-
-    w_eff = coef / scale
-    b_eff = float(intercept - np.sum(coef * mean / scale))
-
-    np.save(npy_w_path, w_eff)
-    np.save(npy_b_path, np.array([b_eff]))
-    return w_eff, b_eff
+    return load_svm_effective_params(subject, PROJ_ROOT / "results" / "models", cache_dir=GOLDEN_DIR)
 
 def compute_hardware_scales(w_eff: np.ndarray, b_eff: float):
-    """
-    Derives feature scale multipliers K_i and 16-bit weight scale S_M:
-      E_float  = E_fixed  * K_E,  where K_E  = 2^shift_E / (S_sig^2 * Nb)
-      LL_float = LL_fixed * K_LL, where K_LL = 2^shift_LL / (S_sig * (Nb - 1))
-      w_hw = w_eff * K
-      w_fixed = round(w_hw * S_M) in signed int16
-      b_fixed = round(b_eff * S_M) in signed int32
-    """
-    K = []
-    for ch in range(NUM_CHANNELS):
-        for b in RETAINED_BANDS:
-            Nb = COEFF_COUNTS[b]
-            # Energy
-            k_e = (2.0 ** ENERGY_SHIFTS[b]) / ((S_SIG ** 2.0) * float(Nb))
-            # Line-Length
-            k_ll = (2.0 ** LINELENGTH_SHIFTS[b]) / (S_SIG * float(Nb - 1))
-            K.extend([k_e, k_ll])
-    K = np.array(K, dtype=np.float64)
-
-    w_hw = w_eff * K
-    max_w = np.max(np.abs(w_hw))
-    S_M = int(32767.0 / (max_w * 1.05))
-
-    w_fixed = np.clip(np.round(w_hw * S_M), -32768, 32767).astype(np.int16)
-    b_fixed = int(round(b_eff * S_M))
-
+    K, _w_hw, S_M, w_fixed, b_fixed = derive_scales_from_effective(load_config("1s"), w_eff, b_eff)
     return K, S_M, w_fixed, b_fixed
 
 # ==============================================================================
@@ -365,89 +310,8 @@ def run_float_pipeline(signals_uV: np.ndarray, w_eff: np.ndarray, b_eff: float, 
     }
 
 # ==============================================================================
-# 5. Pipeline Stages: Bit-Accurate Fixed-Point Model (RTL Matching)
+# 5. Pipeline Stages: Bit-Accurate Fixed-Point Model (reuses fixedpoint_evaluation)
 # ==============================================================================
-class FixedChannelIIR:
-    """
-    Per-channel fixed-point 4th order Butterworth IIR filter.
-    Implements 2 cascaded Direct Form I biquad sections with Q20 internal state
-    and guard bits matching the pipelined iir_biquad.v datapath.
-    """
-    def __init__(self):
-        self.s0_x1 = np.int64(0)
-        self.s0_x2 = np.int64(0)
-        self.s0_y1 = np.int64(0)
-        self.s0_y2 = np.int64(0)
-
-        self.s1_x1 = np.int64(0)
-        self.s1_x2 = np.int64(0)
-        self.s1_y1 = np.int64(0)
-        self.s1_y2 = np.int64(0)
-
-    def process_sample(self, x_in: int) -> int:
-        x = np.int64(x_in)
-
-        # Section 0: Lowpass
-        acc0 = (IIR_S0_B[0] * x) + (IIR_S0_B[1] * self.s0_x1) + (IIR_S0_B[2] * self.s0_x2) - \
-               ((IIR_S0_A[0] * self.s0_y1 + IIR_S0_A[1] * self.s0_y2 + 524288) >> 20)
-
-        self.s0_x2 = self.s0_x1
-        self.s0_x1 = x
-        self.s0_y2 = self.s0_y1
-        self.s0_y1 = acc0
-
-        y0_round = (acc0 + 524288) >> 20
-        y0_sat = np.clip(y0_round, -32768, 32767)
-
-        # Section 1: Highpass
-        acc1 = (IIR_S1_B[0] * y0_sat) + (IIR_S1_B[1] * self.s1_x1) + (IIR_S1_B[2] * self.s1_x2) - \
-               ((IIR_S1_A[0] * self.s1_y1 + IIR_S1_A[1] * self.s1_y2 + 524288) >> 20)
-
-        self.s1_x2 = self.s1_x1
-        self.s1_x1 = y0_sat
-        self.s1_y2 = self.s1_y1
-        self.s1_y1 = acc1
-
-        y1_round = (acc1 + 524288) >> 20
-        y1_sat = int(np.clip(y1_round, -32768, 32767))
-        return y1_sat
-
-class FixedChannelDWT:
-    """
-    Per-channel fixed-point 5-level Daubechies-4 DWT cascade.
-    Shift registers, decimation phases, and Q15 multiplier-accumulators.
-    """
-    def __init__(self):
-        self.shift_regs = [np.zeros(8, dtype=np.int32) for _ in range(5)]
-        self.phases = [0] * 5
-
-    def process_sample(self, x: int) -> dict:
-        produced = {}
-        inp = int(x)
-
-        for lvl in range(5):
-            self.shift_regs[lvl][1:] = self.shift_regs[lvl][:-1]
-            self.shift_regs[lvl][0] = inp
-
-            if self.phases[lvl] == 1:
-                sum_a = int(np.sum(self.shift_regs[lvl] * DB4_DEC_LO_Q15))
-                sum_d = int(np.sum(self.shift_regs[lvl] * DB4_DEC_HI_Q15))
-
-                a_val = int(np.clip((sum_a + 16384) >> 15, -32768, 32767))
-                d_val = int(np.clip((sum_d + 16384) >> 15, -32768, 32767))
-
-                self.phases[lvl] = 0
-                produced[f"D{lvl+1}"] = d_val
-                inp = a_val
-
-                if lvl == 4:
-                    produced["A5"] = a_val
-            else:
-                self.phases[lvl] = 1
-                break
-
-        return produced
-
 def run_fixed_pipeline(
     signals_int16: np.ndarray,
     w_fixed: np.ndarray,

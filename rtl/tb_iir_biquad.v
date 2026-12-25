@@ -26,8 +26,7 @@ module tb_iir_biquad;
     iir_biquad #(
         .DATA_WIDTH(16),
         .NUM_CHANNELS(22),
-        .COEFF_SHIFT(20),
-        .ACCUM_WIDTH(64)
+        .COEFF_SHIFT(20)
     ) dut (
         .clk(clk),
         .rst_n(rst_n),
@@ -171,6 +170,116 @@ module tb_iir_biquad;
             $display("[PASS] Test 2: Zero crosstalk detected! Unstimulated channels remained at 0.");
         end else begin
             $display("[FAIL] Test 2: Crosstalk detected! %0d non-zero outputs on inactive channels.", crosstalk_errors);
+        end
+
+        // -------------------------------------------------------------
+        // Test 3: High-Amplitude / Full-Scale No-Wrap Overflow Test
+        // -------------------------------------------------------------
+        $display("\n[TEST 3] Testing high-amplitude inputs (9000, 16384, 32767 LSB) for Q20 state wrap...");
+        @(posedge clk);
+        reset_state <= 1'b1;
+        @(posedge clk);
+        reset_state <= 1'b0;
+        #500;
+
+        begin : test_high_amp
+            integer amp_idx, k, high_amp_errors;
+            integer amps [0:2];
+            reg signed [15:0] x_s;
+            reg signed [63:0] s0_x1, s0_x2, s0_y1, s0_y2;
+            reg signed [63:0] s1_x1, s1_x2, s1_y1, s1_y2;
+            reg signed [63:0] fb0, acc0, y0r, y0s, fb1, acc1, y1r, y1s;
+            integer diff3;
+            real phase_rad;
+
+            amps[0] = 9000;
+            amps[1] = 16384;
+            amps[2] = 32767;
+            high_amp_errors = 0;
+
+            for (amp_idx = 0; amp_idx < 3; amp_idx = amp_idx + 1) begin
+                @(posedge clk); reset_state <= 1'b1;
+                @(posedge clk); reset_state <= 1'b0;
+                #500;
+                s0_x1 = 0; s0_x2 = 0; s0_y1 = 0; s0_y2 = 0;
+                s1_x1 = 0; s1_x2 = 0; s1_y1 = 0; s1_y2 = 0;
+
+                for (k = 0; k < 256; k = k + 1) begin
+                    // 10 Hz sinusoid approximated cleanly with fixed LUT-free quarter-wave / $sin
+                    phase_rad = 6.283185307179586 * 10.0 * k / 256.0;
+                    x_s = $rtoi(amps[amp_idx] * $sin(phase_rad));
+
+                    // Exact 64-bit Q20 reference matching iir_biquad coefficients
+                    fb0  = (-64'sd1240423 * s0_y1 + 64'sd457209 * s0_y2 + 64'sd524288) >>> 20;
+                    acc0 = (64'sd65688 * x_s) + (64'sd131377 * s0_x1) + (64'sd65688 * s0_x2) - fb0;
+                    y0r  = (acc0 + 64'sd524288) >>> 20;
+                    y0s  = (y0r > 32767) ? 64'sd32767 : ((y0r < -32768) ? -64'sd32768 : y0r);
+                    s0_x2 = s0_x1; s0_x1 = x_s; s0_y2 = s0_y1;
+                    s0_y1 = (acc0 > 64'sd137438953471) ? 64'sd137438953471 :
+                            ((acc0 < -64'sd137438953472) ? -64'sd137438953472 : acc0);
+
+                    fb1  = (-64'sd2078976 * s1_y1 + 64'sd1030563 * s1_y2 + 64'sd524288) >>> 20;
+                    acc1 = (64'sd1048576 * y0s) + (-64'sd2097152 * s1_x1) + (64'sd1048576 * s1_x2) - fb1;
+                    y1r  = (acc1 + 64'sd524288) >>> 20;
+                    y1s  = (y1r > 32767) ? 64'sd32767 : ((y1r < -32768) ? -64'sd32768 : y1r);
+                    s1_x2 = s1_x1; s1_x1 = y0s; s1_y2 = s1_y1;
+                    s1_y1 = (acc1 > 64'sd137438953471) ? 64'sd137438953471 :
+                            ((acc1 < -64'sd137438953472) ? -64'sd137438953472 : acc1);
+
+                    @(posedge clk);
+                    sample_valid <= 1'b1;
+                    ch_in        <= 5'd0;
+                    sample_in    <= x_s;
+                    @(posedge clk);
+                    sample_valid <= 1'b0;
+                    @(posedge clk);
+                    while (!out_valid) @(posedge clk);
+
+                    diff3 = sample_out - y1s[15:0];
+                    if (diff3 < 0) diff3 = -diff3;
+                    if (diff3 > 1) begin
+                        if (high_amp_errors < 5)
+                            $display("[FAIL] Test 3 amp=%0d k=%0d: RTL=%0d EXP=%0d DIFF=%0d", amps[amp_idx], k, sample_out, $signed(y1s[15:0]), diff3);
+                        high_amp_errors = high_amp_errors + 1;
+                    end
+                    #20;
+                end
+            end
+
+            if (high_amp_errors == 0) begin
+                $display("[PASS] Test 3: High-amplitude inputs (9000, 16384, 32767) matched within <= 1 LSB!");
+            end else begin
+                $display("[FAIL] Test 3: %0d high-amplitude overflow errors detected!", high_amp_errors);
+                max_abs_err = max_abs_err + high_amp_errors + 1;
+            end
+        end
+
+        // -------------------------------------------------------------
+        // Test 4: reset_state mid-flight aborts pending output (no stale out_valid)
+        // -------------------------------------------------------------
+        $display("\n[TEST 4] Testing reset_state aborts in-flight sample cleanly...");
+        @(posedge clk);
+        sample_valid <= 1'b1; ch_in <= 5'd0; sample_in <= 16'sd12345;
+        @(posedge clk);
+        sample_valid <= 1'b0;
+        // Pulse reset_state while sample is inside S_SEC0_A..S_SEC1_B
+        @(posedge clk);
+        reset_state <= 1'b1;
+        @(posedge clk);
+        reset_state <= 1'b0;
+        begin : test_abort
+            integer c_i, stale_seen;
+            stale_seen = 0;
+            for (c_i = 0; c_i < 10; c_i = c_i + 1) begin
+                @(posedge clk);
+                if (out_valid) stale_seen = stale_seen + 1;
+            end
+            if (stale_seen == 0) begin
+                $display("[PASS] Test 4: reset_state aborted in-flight sample (0 stale out_valid).");
+            end else begin
+                $display("[FAIL] Test 4: Saw %0d stale out_valid pulse(s) after reset_state!", stale_seen);
+                max_abs_err = max_abs_err + stale_seen + 1;
+            end
         end
 
         // -------------------------------------------------------------

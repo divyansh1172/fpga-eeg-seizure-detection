@@ -62,8 +62,7 @@ def export_candidate_model(
     config_obj_or_name: str = "1s",
     subject: str = "chb01",
     model_tag: str = "candidate_1s",
-    out_dir: Optional[Path] = None,
-    synthetic_test_vectors: bool = True
+    out_dir: Optional[Path] = None
 ) -> Path:
     """
     Exports a trained Linear SVM candidate model into a self-contained,
@@ -137,20 +136,14 @@ def export_candidate_model(
     # -------------------------------------------------------------------------
     # 4. Export test vectors (expected_features, scores, decisions)
     # -------------------------------------------------------------------------
-    # Deterministic test stimulus
-    np.random.seed(42)
-    # Generate 5 test windows:
-    # Window 0: All zeros (baseline quiet)
-    # Window 1: Modest physiological background
-    # Window 2: High seizure amplitude discharge
-    # Window 3: Edge case near decision boundary
-    # Window 4: Negative spike
+    # Deterministic local RNG (does not mutate global NumPy random state)
+    rng = np.random.default_rng(42)
     test_features_hw: List[np.ndarray] = [
         np.zeros(176, dtype=np.int32),
-        np.random.randint(50, 500, size=176, dtype=np.int32),
-        np.random.randint(3000, 15000, size=176, dtype=np.int32),
-        np.random.randint(200, 1200, size=176, dtype=np.int32),
-        np.random.randint(10, 200, size=176, dtype=np.int32)
+        rng.integers(50, 500, size=176, dtype=np.int32),
+        rng.integers(3000, 15000, size=176, dtype=np.int32),
+        rng.integers(200, 1200, size=176, dtype=np.int32),
+        rng.integers(10, 200, size=176, dtype=np.int32)
     ]
     
     exp_features_path = target_dir / "expected_features.hex"

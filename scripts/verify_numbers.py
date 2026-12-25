@@ -2,11 +2,12 @@
 Verification script - READ ONLY, no files modified.
 Checks all contested numbers against raw CSV data.
 """
+import ast
 import pandas as pd
 import numpy as np
 from pathlib import Path
 
-ROOT = Path("D:/Sem/Sem-3/EE2000 Project")
+ROOT = Path(__file__).resolve().parent.parent
 SEP = "=" * 70
 
 # ── 1. Baseline latency stats ─────────────────────────────────────────
@@ -16,7 +17,7 @@ print(SEP)
 df = pd.read_csv(ROOT / "results/baseline_metrics.csv")
 all_lats = []
 for l in df["latencies"]:
-    all_lats.extend(eval(l))
+    all_lats.extend(ast.literal_eval(str(l)))
 all_lats_np = np.array(all_lats)
 print(f"All {len(all_lats_np)} individual latencies: {sorted(all_lats_np.tolist())}")
 print(f"  Pooled mean         : {all_lats_np.mean():.4f} s")
@@ -25,7 +26,7 @@ print(f"  Sample SD (ddof=1)  : {all_lats_np.std(ddof=1):.4f} s")
 print(f"  Pop SD    (ddof=0)  : {all_lats_np.std(ddof=0):.4f} s")
 print()
 for _, row in df.iterrows():
-    lats = eval(row["latencies"])
+    lats = ast.literal_eval(str(row["latencies"]))
     print(f"  {row['subject']}: latencies={lats}, mean={np.mean(lats):.2f}, median={np.median(lats):.1f}")
 
 # ── 2. Window count ───────────────────────────────────────────────────
@@ -110,11 +111,14 @@ new_tbs  = ["tb_svm_classifier.v", "tb_alarm_logic.v", "tb_uart_rx.v"]
 for tb in new_tbs:
     p = rtl_dir / tb
     print(f"  {tb}: on disk = {p.exists()}")
-with zipfile.ZipFile(zip_path) as z:
-    names = z.namelist()
-for tb in new_tbs:
-    in_zip = any(tb in n for n in names)
-    print(f"  {tb}: in zip  = {in_zip}")
+if zip_path.exists():
+    with zipfile.ZipFile(zip_path) as z:
+        names = z.namelist()
+    for tb in new_tbs:
+        in_zip = any(tb in n for n in names)
+        print(f"  {tb}: in zip  = {in_zip}")
+else:
+    print(f"  {zip_path.name} not present — skipping zip inspection.")
 
 # ── 8. Table 3 latency claim ──────────────────────────────────────────
 print()

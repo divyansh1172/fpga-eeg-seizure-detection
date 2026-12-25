@@ -32,8 +32,6 @@ EXCLUDE_EXACT_FILES = {
     "report/preliminary_main.tex",
     "report/references.bib",
     "report/mtr-15.out",
-    "scripts/apply_audit3_clean.py",
-    "scripts/apply_audit4_clean.py",
     "scripts/run_s1.py",
     "scripts/overnight_pipeline.py",
     "scripts/download_data.py"

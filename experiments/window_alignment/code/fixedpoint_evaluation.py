@@ -7,6 +7,7 @@ Purpose: Bit-accurate fixed-point evaluation pipeline replicating Spartan-7 RTL
          with automated anti-duplication assertions and SQNR profiling.
 """
 
+import pickle
 from typing import List, Dict, Any, Tuple, Optional
 import numpy as np
 from pathlib import Path
@@ -19,6 +20,95 @@ except ImportError:
     from evaluation import evaluate_predictions
     from metrics import compute_window_metrics, aggregate_event_metrics
 
+class _SklearnDummy:
+    def __init__(self, *args, **kwargs):
+        pass
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+class _SafeSklearnUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if "sklearn" in module:
+            return _SklearnDummy
+        return super().find_class(module, name)
+
+def load_svm_effective_params(
+    subject: str,
+    models_dir: Path,
+    cache_dir: Optional[Path] = None
+) -> Tuple[np.ndarray, float]:
+    """
+    Loads trained SVM weights/bias folded with StandardScaler mean/scale:
+      w_eff = coef / scale
+      b_eff = intercept - sum(coef * mean / scale)
+    Shared across golden/golden.py and tools/export_svm.py.
+    """
+    model_path = Path(models_dir) / f"{subject}_fold0_model.pkl"
+    if cache_dir is not None:
+        npy_w = Path(cache_dir) / f"w_eff_{subject}.npy"
+        npy_b = Path(cache_dir) / f"b_eff_{subject}.npy"
+        if npy_w.exists() and npy_b.exists():
+            cache_fresh = (not model_path.exists()) or (
+                min(npy_w.stat().st_mtime, npy_b.stat().st_mtime) >= model_path.stat().st_mtime
+            )
+            if cache_fresh:
+                return np.load(npy_w), float(np.load(npy_b)[0])
+
+    if not model_path.exists():
+        raise FileNotFoundError(f"Model file not found: {model_path}")
+
+    with open(model_path, "rb") as f:
+        model_data = _SafeSklearnUnpickler(f).load()
+
+    coef = np.asarray(model_data["clf"].coef_[0], dtype=np.float64)
+    intercept = float(model_data["clf"].intercept_[0])
+    mean = np.asarray(model_data["scaler"].mean_, dtype=np.float64)
+    scale = np.asarray(model_data["scaler"].scale_, dtype=np.float64)
+
+    w_eff = coef / scale
+    b_eff = float(intercept - np.sum((coef * mean) / scale))
+
+    if cache_dir is not None:
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        np.save(Path(cache_dir) / f"w_eff_{subject}.npy", w_eff)
+        np.save(Path(cache_dir) / f"b_eff_{subject}.npy", np.array([b_eff]))
+
+    return w_eff, b_eff
+
+def derive_scales_from_effective(
+    config: Dict[str, Any],
+    w_eff: np.ndarray,
+    b_eff: float
+) -> Tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
+    """Derives hardware K_j multipliers, S_M, int16 weights, and int32 bias from folded (w_eff, b_eff)."""
+    w_eff = np.asarray(w_eff, dtype=np.float64).ravel()
+    num_channels = config["channels"]["count"]
+    retained_bands = config["wavelet"]["retained_subbands"]
+    subband_counts = config["wavelet"]["subband_coeff_counts"]
+    hw_e_shifts = config["hardware_fixedpoint"]["energy_shifts"]
+    hw_ll_shifts = config["hardware_fixedpoint"]["linelength_shifts"]
+    s_sig = config["sampling"]["adc_scale_lsb_per_uv"]
+
+    K: List[float] = []
+    for _ch in range(num_channels):
+        for b in retained_bands:
+            nb = subband_counts[b]
+            k_e = float((2.0 ** hw_e_shifts[b]) / ((s_sig ** 2.0) * float(nb)))
+            k_ll = float((2.0 ** hw_ll_shifts[b]) / (s_sig * float(max(1, nb - 1))))
+            K.extend([k_e, k_ll])
+
+    K_arr = np.array(K, dtype=np.float64)
+    w_hw = w_eff * K_arr
+    max_w = float(np.max(np.abs(w_hw)))
+    S_M = int(np.floor(32767.0 / (max_w * 1.05))) if max_w > 0 else 1
+    if b_eff != 0.0:
+        S_M = min(S_M, int(np.floor(2147483647.0 / (abs(b_eff) * 1.05))))
+    S_M = max(1, S_M)
+
+    w_fixed = np.clip(np.round(w_hw * S_M), -32768, 32767).astype(np.int16)
+    b_fixed = int(np.clip(np.round(b_eff * S_M), -2147483648, 2147483647))
+    return K_arr, w_hw, S_M, w_fixed, b_fixed
+
 def derive_hardware_scales(
     config: Dict[str, Any],
     coef: np.ndarray,
@@ -26,58 +116,13 @@ def derive_hardware_scales(
     scaler_mean: np.ndarray,
     scaler_scale: np.ndarray
 ) -> Tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
-    """
-    Derives exact FPGA dynamic scale folding parameters:
-        w_eff = coef / scale
-        b_eff = intercept - sum((coef * mean) / scale)
-        K_j: hardware feature scaling factor (Energy & Line-Length)
-        w_hw = w_eff * K
-        S_M = max integer scaling factor fitting w_hw into signed int16
-        w_fixed = round(w_hw * S_M) in [-32768, 32767]
-        b_fixed = round(b_eff * S_M) in [-2^31, 2^31 - 1]
-    """
+    """Derives FPGA dynamic scale folding parameters from sklearn LinearSVC + StandardScaler."""
     coef = np.asarray(coef, dtype=np.float64).ravel()
     scaler_mean = np.asarray(scaler_mean, dtype=np.float64).ravel()
     scaler_scale = np.asarray(scaler_scale, dtype=np.float64).ravel()
-    
-    # Effective unscaled floating weights and bias
     w_eff = coef / scaler_scale
     b_eff = float(intercept - np.sum((coef * scaler_mean) / scaler_scale))
-    
-    num_channels = config["channels"]["count"]
-    retained_bands = config["wavelet"]["retained_subbands"]
-    subband_counts = config["wavelet"]["subband_coeff_counts"]
-    hw_e_shifts = config["hardware_fixedpoint"]["energy_shifts"]
-    hw_ll_shifts = config["hardware_fixedpoint"]["linelength_shifts"]
-    s_sig = config["sampling"]["adc_scale_lsb_per_uv"]  # 20.0 LSB/uV
-    
-    K: List[float] = []
-    for ch in range(num_channels):
-        for b in retained_bands:
-            nb = subband_counts[b]
-            shift_e = hw_e_shifts[b]
-            shift_ll = hw_ll_shifts[b]
-            
-            # K_E = 2^shift_e / (S_sig^2 * Nb)
-            k_e = float((2.0 ** shift_e) / ((s_sig ** 2.0) * float(nb)))
-            # K_LL = 2^shift_ll / (S_sig * (Nb - 1))
-            k_ll = float((2.0 ** shift_ll) / (s_sig * float(max(1, nb - 1))))
-            
-            K.extend([k_e, k_ll])
-            
-    K_arr = np.array(K, dtype=np.float64)
-    w_hw = w_eff * K_arr
-    
-    max_w = float(np.max(np.abs(w_hw)))
-    if max_w > 0:
-        S_M = int(np.floor(32767.0 / (max_w * 1.05)))
-    else:
-        S_M = 1
-        
-    w_fixed = np.clip(np.round(w_hw * S_M), -32768, 32767).astype(np.int16)
-    b_fixed = int(np.clip(np.round(b_eff * S_M), -2147483648, 2147483647))
-    
-    return K_arr, w_hw, S_M, w_fixed, b_fixed
+    return derive_scales_from_effective(config, w_eff, b_eff)
 
 def evaluate_rtl_fixedpoint_window(
     features_hw: np.ndarray,
@@ -278,6 +323,10 @@ IIR_S1_A = np.array([-2078976, 1030563], dtype=np.int64)
 DB4_DEC_LO_Q15 = np.array([-347, 1078, 1011, -6129, -917, 20673, 23424, 7549], dtype=np.int32)
 DB4_DEC_HI_Q15 = np.array([7549, -23424, 20673, 917, -6129, -1011, 1078, 347], dtype=np.int32)
 
+# Matches STATE_WIDTH = 38 in rtl/iir_biquad.v
+_IIR_STATE_MAX = np.int64((1 << 37) - 1)
+_IIR_STATE_MIN = np.int64(-(1 << 37))
+
 class FixedChannelIIR:
     """
     Per-channel fixed-point 4th-order Butterworth IIR filter.
@@ -305,7 +354,7 @@ class FixedChannelIIR:
         self.s0_x2 = self.s0_x1
         self.s0_x1 = x
         self.s0_y2 = self.s0_y1
-        self.s0_y1 = acc0
+        self.s0_y1 = np.int64(np.clip(acc0, _IIR_STATE_MIN, _IIR_STATE_MAX))
 
         y0_round = (acc0 + 524288) >> 20
         y0_sat = int(np.clip(y0_round, -32768, 32767))
@@ -317,7 +366,7 @@ class FixedChannelIIR:
         self.s1_x2 = self.s1_x1
         self.s1_x1 = y0_sat
         self.s1_y2 = self.s1_y1
-        self.s1_y1 = acc1
+        self.s1_y1 = np.int64(np.clip(acc1, _IIR_STATE_MIN, _IIR_STATE_MAX))
 
         y1_round = (acc1 + 524288) >> 20
         y1_sat = int(np.clip(y1_round, -32768, 32767))

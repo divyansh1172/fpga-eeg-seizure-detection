@@ -30,9 +30,7 @@ EXCLUDE_EXACT_FILES = {
     "report/mtr-15.tex.bak_audit3",
     "report/midterm.tex",
     "report/preliminary_main.tex",
-    "report/mtr-15.out",
-    "scripts/apply_audit3_clean.py",
-    "scripts/apply_audit4_clean.py"
+    "report/mtr-15.out"
 }
 
 def should_include(rel_path: str) -> bool:
@@ -68,7 +66,7 @@ def package():
     print(f"Creating clean final submission archive: {ZIP_PATH}")
     with zipfile.ZipFile(ZIP_PATH, "w", zipfile.ZIP_DEFLATED) as zf:
         # Add root core deliverables
-        root_files = ["final-15.pdf", "README.md", "process.md", "AGENT_PROMPT.md"]
+        root_files = ["final-15.pdf", "README.md", "process.md", "AGENT_PROMPT.md", "run_all.sh"]
         # Also check report/final-15.pdf
         report_pdf = PROJ_ROOT / "report" / "final-15.pdf"
         root_pdf = PROJ_ROOT / "final-15.pdf"
@@ -84,8 +82,8 @@ def package():
 
         # Add directories
         dirs_to_add = [
-            "src", "rtl", "scripts", "report", "results", 
-            "vectors", "golden", "data", "endsem report", 
+            "src", "rtl", "scripts", "tools", "experiments", "report", "results",
+            "vectors", "golden", "data", "endsem report",
             "mid term report", "preliminary report"
         ]
         for d in dirs_to_add:

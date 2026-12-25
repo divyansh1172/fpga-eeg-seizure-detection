@@ -36,7 +36,7 @@ module alarm_logic (
     output reg  [2:0]  consec_count,       // Current consecutive positive window count
     output wire        refractory_active,  // High while within 30-second refractory period
     output reg  [5:0]  refractory_timer,   // Refractory countdown timer (30 .. 0)
-    output reg  [15:0] latched_latency,    // Playback second when alarm fired
+    output reg  [15:0] alarm_timestamp,    // Playback second when alarm fired
     output reg         tx_trigger          // Strobe to trigger UART TX telemetry byte
 );
 
@@ -65,7 +65,7 @@ module alarm_logic (
             alarm_count       <= 8'd0;
             consec_count      <= 3'd0;
             refractory_timer  <= 6'd0;
-            latched_latency   <= 16'd0;
+            alarm_timestamp   <= 16'd0;
             tx_trigger        <= 1'b0;
         end else begin
             btn_prev   <= btn_clear;
@@ -97,7 +97,7 @@ module alarm_logic (
                         alarm_pulse      <= 1'b1;
                         alarm_latched    <= 1'b1;
                         alarm_count      <= alarm_count + 1'b1;
-                        latched_latency  <= playback_seconds; // Record actual detection timestamp
+                        alarm_timestamp  <= playback_seconds; // Record actual detection timestamp
                         refractory_timer <= 6'd30;            // Initiate 30-second refractory window
                         tx_trigger       <= 1'b1;             // Send telemetry status byte
                     end

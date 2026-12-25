@@ -162,5 +162,87 @@ class TestFixedPoint(unittest.TestCase):
         self.assertEqual(len(pipe_out["decisions"]), 1)
         self.assertEqual(len(pipe_out["alarms"]), 1)
 
+    def test_shared_model_loader_exists(self):
+        """golden.py and tools/export_svm.py share one loader from fixedpoint_evaluation."""
+        import fixedpoint_evaluation as fe
+        self.assertTrue(callable(getattr(fe, "load_svm_effective_params", None)))
+        golden_src = (PROJ_ROOT / "golden" / "golden.py").read_text(encoding="utf-8")
+        export_src = (PROJ_ROOT / "tools" / "export_svm.py").read_text(encoding="utf-8")
+        self.assertIn("load_svm_effective_params", golden_src)
+        self.assertIn("load_svm_effective_params", export_src)
+
+    def test_run_fixedpoint_loro_refuses_without_data(self):
+        """run_fixedpoint_loro.py must exit non-zero instead of copying float metrics when .npz data is absent."""
+        import subprocess
+        proc_dir = PROJ_ROOT / "data" / "processed"
+        if list(proc_dir.glob("*.npz")):
+            self.skipTest("Processed .npz files present on disk.")
+        res = subprocess.run(
+            [sys.executable, str(PROJ_ROOT / "scripts" / "run_fixedpoint_loro.py")],
+            capture_output=True, text=True
+        )
+        self.assertNotEqual(res.returncode, 0, f"Expected non-zero exit when data/processed/ is empty, got:\n{res.stdout}")
+        combined = (res.stdout + res.stderr).lower()
+        self.assertIn("no processed .npz", combined, f"Expected explicit missing-data error, got:\n{combined}")
+
+    def test_iir_matches_38bit_no_wrap_high_amp(self):
+        """FixedChannelIIR must saturate Q20 state at 38 bits and match 64-bit math at 16384 LSB."""
+        f_hi = FixedChannelIIR()
+        t = np.arange(256)
+        x = np.round(16384 * np.sin(2 * np.pi * 10 * t / 256.0)).astype(np.int64)
+        ys = np.array([f_hi.process_sample(int(v)) for v in x], dtype=np.int64)
+        self.assertGreater(np.max(ys[-64:]), 15000)
+        self.assertLess(np.max(np.abs(ys[-64:])), 17000)
+        # Confirm 38-bit Q20 saturation clamp bound matches rtl/iir_biquad.v
+        f_sat = FixedChannelIIR()
+        f_sat.s0_y1 = np.int64((1 << 37) - 1)
+        f_sat.process_sample(32767)
+        self.assertLessEqual(abs(int(f_sat.s0_y1)), 1 << 37)
+
+    def test_scale_factor_caps_on_large_bias(self):
+        """S_M must scale down when |b_eff / max_w| would otherwise clip b_fixed at int32."""
+        import fixedpoint_evaluation as fe
+        w_eff = np.full(176, 1e-6, dtype=np.float64)
+        b_eff = -1e7
+        _K, _w_hw, S_M, _w_fix, b_fix = fe.derive_scales_from_effective(self.config, w_eff, b_eff)
+        self.assertGreater(S_M, 0)
+        self.assertGreater(b_fix, -2147483648)
+        self.assertAlmostEqual(b_fix / S_M, b_eff, delta=1.0)
+
+    def test_stale_npy_cache_ignored_when_pkl_newer(self):
+        """load_svm_effective_params must reload .pkl when it is newer than cached .npy files."""
+        import os, pickle, tempfile, time
+        import fixedpoint_evaluation as fe
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            np.save(d / "w_eff_sub.npy", np.zeros(176))
+            np.save(d / "b_eff_sub.npy", np.array([0.0]))
+            old_t = time.time() - 100
+            os.utime(d / "w_eff_sub.npy", (old_t, old_t))
+            os.utime(d / "b_eff_sub.npy", (old_t, old_t))
+            payload = {
+                "clf": MockModel(np.full(176, 2.0), 1.0),
+                "scaler": MockScaler(np.zeros(176), np.ones(176)),
+            }
+            with open(d / "sub_fold0_model.pkl", "wb") as f:
+                pickle.dump(payload, f)
+            w_eff, b_eff = fe.load_svm_effective_params("sub", d, cache_dir=d)
+            self.assertAlmostEqual(float(w_eff[0]), 2.0)
+            self.assertAlmostEqual(b_eff, 1.0)
+
+    def test_explicit_yaml_not_shadowed_by_sibling_json(self):
+        """Passing an explicit .yaml path must not silently load a sibling .json."""
+        import tempfile, json
+        from config_loader import load_config
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "sample.json").write_text(json.dumps({"from": "json"}))
+            (d / "sample.yaml").write_text("from: yaml\n")
+            try:
+                cfg = load_config(str(d / "sample.yaml"))
+            except ImportError:
+                return  # Failing loudly without PyYAML is the expected non-shadowing behavior
+            self.assertEqual(cfg["from"], "yaml")
+
 if __name__ == "__main__":
     unittest.main()
