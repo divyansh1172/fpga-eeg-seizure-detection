@@ -9,6 +9,7 @@ Purpose: Systematic ablation experiments:
 AI-assisted: yes
 """
 
+import ast
 import sys
 from pathlib import Path
 import numpy as np
@@ -51,7 +52,7 @@ def run_k_ablation():
 
             all_lats = []
             for l in df["latencies"]:
-                all_lats.extend(l if isinstance(l, list) else eval(str(l)))
+                all_lats.extend(l if isinstance(l, list) else ast.literal_eval(str(l)))
 
             sens = (tot_det / tot_sz) if tot_sz > 0 else 0
             fa_hr = (tot_fa / tot_hr) if tot_hr > 0 else 0
@@ -116,7 +117,7 @@ def run_feature_ablation():
             tot_hr = df["non_seizure_hours"].sum()
             all_lats = []
             for l in df["latencies"]:
-                all_lats.extend(l if isinstance(l, list) else eval(str(l)))
+                all_lats.extend(l if isinstance(l, list) else ast.literal_eval(str(l)))
 
             records.append({
                 "ablation_type": "feature_set",
@@ -156,7 +157,7 @@ def run_subband_ablation():
             tot_hr = df["non_seizure_hours"].sum()
             all_lats = []
             for l in df["latencies"]:
-                all_lats.extend(l if isinstance(l, list) else eval(str(l)))
+                all_lats.extend(l if isinstance(l, list) else ast.literal_eval(str(l)))
 
             records.append({
                 "ablation_type": "subbands",
@@ -193,7 +194,7 @@ def run_c_ablation():
             tot_hr = df["non_seizure_hours"].sum()
             all_lats = []
             for l in df["latencies"]:
-                all_lats.extend(l if isinstance(l, list) else eval(str(l)))
+                all_lats.extend(l if isinstance(l, list) else ast.literal_eval(str(l)))
 
             records.append({
                 "ablation_type": "svm_c",

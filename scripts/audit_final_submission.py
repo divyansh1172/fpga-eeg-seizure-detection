@@ -64,11 +64,16 @@ def audit_final_submission():
                     print("     [RULE 9 PASS] Zero .edf or .npz raw data files found in archive.")
 
                 # Check core deliverables in archive
-                for required in ["final-15.pdf", "README.md", "process.md", "results/uart_demo_playback.log"]:
+                for required in ["final-15.pdf", "README.md", "process.md", "run_all.sh", "results/uart_demo_playback.log"]:
                     if required not in names:
                         errors.append(f"Missing core file '{required}' in final-15.zip!")
                     else:
                         print(f"     [OK] '{required}' present in archive.")
+                for req_prefix in ["tools/", "experiments/"]:
+                    if not any(n.startswith(req_prefix) for n in names):
+                        errors.append(f"Missing directory '{req_prefix}' in final-15.zip!")
+                    else:
+                        print(f"     [OK] '{req_prefix}' present in archive.")
         except Exception as e:
             errors.append(f"Failed to read final-15.zip: {e}")
 
@@ -112,8 +117,43 @@ def audit_final_submission():
         else:
             print(f"     [OK] rtl/{tb} exists")
 
-    # 5. Audit Results & Numerical Integrity
+    # 4b. Audit canonical RTL model memory files
+    w_mem = rtl_dir / "weights.mem"
+    b_mem = rtl_dir / "bias.mem"
+    if not w_mem.exists() or len([l for l in w_mem.read_text(encoding="utf-8").splitlines() if l.strip()]) != 176:
+        errors.append("rtl/weights.mem missing or does not contain exactly 176 hex lines!")
+    elif not all(re.match(r"^[0-9A-Fa-f]{4}$", l.strip()) for l in w_mem.read_text(encoding="utf-8").splitlines() if l.strip()):
+        errors.append("rtl/weights.mem contains invalid 4-char hex entries!")
+    else:
+        print("     [OK] rtl/weights.mem verified (176 valid 16-bit hex words).")
+
+    if not b_mem.exists():
+        errors.append("rtl/bias.mem missing!")
+    else:
+        b_lines = [l.strip() for l in b_mem.read_text(encoding="utf-8").splitlines() if l.strip()]
+        if len(b_lines) != 1 or not re.match(r"^[0-9A-Fa-f]{8}$", b_lines[0]):
+            errors.append("rtl/bias.mem must contain exactly 1 valid 8-char hex word!")
+        else:
+            print("     [OK] rtl/bias.mem verified (1 valid 32-bit hex word).")
+
+    # 4c. Audit Vivado timing closure if report exists
     res_dir = PROJ_ROOT / "results"
+    timing_rpt = res_dir / "vivado_timing_summary.rpt"
+    if timing_rpt.exists():
+        t_text = timing_rpt.read_text(encoding="utf-8", errors="replace")
+        m_wns = re.search(r"Worst Slack\s+(-?\d+\.\d+)\s*ns", t_text)
+        if "Timing constraints are not met" in t_text or (m_wns and float(m_wns.group(1)) < 0.0):
+            wns_str = m_wns.group(1) if m_wns else "unknown"
+            errors.append(f"Vivado timing NOT met in results/vivado_timing_summary.rpt (WNS = {wns_str} ns). Re-run Vivado after RTL fixes.")
+        else:
+            print(f"     [OK] Vivado timing report meets constraints (WNS = {m_wns.group(1) if m_wns else 'N/A'} ns).")
+
+    # 4d. Check UART demo log is not a mock run
+    uart_log = res_dir / "uart_demo_playback.log"
+    if uart_log.exists() and "[MOCK" in uart_log.read_text(encoding="utf-8", errors="replace"):
+        warnings.append("results/uart_demo_playback.log is a MOCK run, not a real FPGA board capture.")
+
+    # 5. Audit Results & Numerical Integrity
     required_results = [
         "baseline_metrics.csv",
         "baseline_folds.csv",
@@ -131,7 +171,7 @@ def audit_final_submission():
         else:
             print(f"     [OK] results/{res} exists")
 
-    # Numerical verification of fixed-point comparison
+    # Sanity check fixed-point comparison CSV (no hardcoded pass expectations)
     fixed_comp_csv = res_dir / "fixedpoint_loro_comparison.csv"
     if fixed_comp_csv.exists():
         with open(fixed_comp_csv, "r", encoding="utf-8") as f:
@@ -140,12 +180,18 @@ def audit_final_submission():
         row_fixed = next((r for r in reader if "Fixed" in r["implementation"]), None)
         if not row_float or not row_fixed:
             errors.append("Could not locate Float and Fixed rows in fixedpoint_loro_comparison.csv!")
-        elif float(row_float["sensitivity_pct"]) != 100.0 or float(row_fixed["sensitivity_pct"]) != 100.0:
-            errors.append("Sensitivity does not match 100.0% in fixedpoint_loro_comparison.csv!")
-        elif float(row_float["fa_per_hour"]) != 0.373 or float(row_fixed["fa_per_hour"]) != 0.373:
-            errors.append("FA/h does not match 0.373 in fixedpoint_loro_comparison.csv!")
         else:
-            print("     [VERIFIED] Fixed-point vs. Float achieves exact 100.0% sens, 0.373 FA/h, 3.0s latency.")
+            try:
+                f_sens = float(row_float["sensitivity_pct"])
+                q_sens = float(row_fixed["sensitivity_pct"])
+                f_fa = float(row_float["fa_per_hour"])
+                q_fa = float(row_fixed["fa_per_hour"])
+                print(f"     [INFO] Fixed-point CSV: Float={f_sens:.1f}%/{f_fa:.3f} FA/h, Fixed={q_sens:.1f}%/{q_fa:.3f} FA/h.")
+                if (f_sens == q_sens and f_fa == q_fa and
+                        row_float["mean_latency_sec"] == row_fixed["mean_latency_sec"]):
+                    warnings.append("fixedpoint_loro_comparison.csv has identical Float and Fixed rows; regenerate with scripts/run_fixedpoint_loro.py on real .npz data to verify.")
+            except (KeyError, ValueError) as exc:
+                errors.append(f"Invalid numeric values in fixedpoint_loro_comparison.csv: {exc}")
 
     # 6. Audit process.md log
     process_md = PROJ_ROOT / "process.md"

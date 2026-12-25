@@ -5,6 +5,7 @@ Purpose: Replication of Shoeb & Guttag (ICML 2010) baseline:
 AI-assisted: yes
 """
 
+import ast
 import sys
 from pathlib import Path
 import numpy as np
@@ -202,7 +203,7 @@ def generate_replication_comparison_table(shoeb_metrics: list):
         shoeb_fa_hr = (shoeb_df["false_alarms"].sum() / shoeb_df["non_seizure_hours"].sum()) if shoeb_df["non_seizure_hours"].sum() > 0 else 0
         all_lats = []
         for l in shoeb_df["latencies"]:
-            all_lats.extend(eval(str(l)))
+            all_lats.extend(ast.literal_eval(str(l)))
         shoeb_med_lat = np.median(all_lats) if all_lats else 0.0
         print(f"{'Shoeb Replication (Our Subset)':<35} | {shoeb_sens:.1f}% ({shoeb_tot_det}/{shoeb_tot_sz}){'':<5} | {shoeb_fa_hr:<18.3f} | {shoeb_med_lat:<15.1f}")
 
@@ -213,18 +214,23 @@ def generate_replication_comparison_table(shoeb_metrics: list):
         dwt_fa_hr = (dwt_df["false_alarms"].sum() / dwt_df["non_seizure_hours"].sum()) if dwt_df["non_seizure_hours"].sum() > 0 else 0
         dwt_lats = []
         for l in dwt_df["latencies"]:
-            dwt_lats.extend(eval(str(l)))
+            dwt_lats.extend(ast.literal_eval(str(l)))
         dwt_med_lat = np.median(dwt_lats) if dwt_lats else 0.0
         print(f"{'Proposed DWT + Linear SVM':<35} | {dwt_sens:.1f}% ({dwt_tot_det}/{dwt_tot_sz}){'':<5} | {dwt_fa_hr:<18.3f} | {dwt_med_lat:<15.1f}")
     print("="*80)
 
 
 def main():
+    all_folds = []
     all_summary = []
     for sub in SUBJECTS:
-        _, summary = run_shoeb_replication_for_subject(sub)
+        f_rows, summary = run_shoeb_replication_for_subject(sub)
+        all_folds.extend(f_rows)
         if summary:
             all_summary.append(summary)
+
+    if all_folds:
+        pd.DataFrame(all_folds).to_csv(RESULTS_DIR / "shoeb_folds.csv", index=False)
 
     if all_summary:
         generate_replication_comparison_table(all_summary)
